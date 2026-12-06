@@ -40,6 +40,10 @@ Chance quality: Non-penalty xG per shot (Waiting for clear chances vs. shooting 
 Aerial strength (matchup only): Share of aerial duels won
 (Used only in the crossing × aerial matchup term)
 
+## EDA
+
+
+
 ## Modeling and Justification
 
 ### Multiclass Baseline Logistic Model
@@ -66,7 +70,5 @@ To extend the project, we would:
 2.  Use StatsBomb 360 freeze-frame data, available for some of these tournaments, to measure defensive line height and compactness directly.
 3.  Add pre-match bookmaker odds to test whether style and matchup information predicts results the market misses.
 4.  Model in-match game state, so tactical choices are judged by what a team does when level, ahead or behind.
-
-## Acknowledgments
 
 ## Appendix

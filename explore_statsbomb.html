@@ -2222,7 +2222,10 @@ vertical-align: -.125em;
   <li><a href="#step-4-starting-formations" id="toc-step-4-starting-formations" class="nav-link" data-scroll-target="#step-4-starting-formations">Step 4: Starting formations</a></li>
   <li><a href="#step-5-a-first-look-at-team-tactics-for-this-match" id="toc-step-5-a-first-look-at-team-tactics-for-this-match" class="nav-link" data-scroll-target="#step-5-a-first-look-at-team-tactics-for-this-match">Step 5: A first look at team tactics for this match</a></li>
   <li><a href="#step-6-how-many-matches-can-we-use-in-total" id="toc-step-6-how-many-matches-can-we-use-in-total" class="nav-link" data-scroll-target="#step-6-how-many-matches-can-we-use-in-total">Step 6: How many matches can we use in total?</a></li>
-  <li><a href="#step-7-repeat-step-5-for-all-314-matches" id="toc-step-7-repeat-step-5-for-all-314-matches" class="nav-link" data-scroll-target="#step-7-repeat-step-5-for-all-314-matches">Step 7: Repeat Step 5 for all 314 matches</a></li>
+  <li><a href="#step-7-repeat-step-5-for-all-314-matches" id="toc-step-7-repeat-step-5-for-all-314-matches" class="nav-link" data-scroll-target="#step-7-repeat-step-5-for-all-314-matches">Step 7: Repeat Step 5 for all 314 matches</a>
+  <ul class="collapse">
+  <li><a href="#predictors-coaches-can-control" id="toc-predictors-coaches-can-control" class="nav-link" data-scroll-target="#predictors-coaches-can-control">Predictors coaches can control</a></li>
+  </ul></li>
   <li><a href="#takeaways" id="toc-takeaways" class="nav-link" data-scroll-target="#takeaways">Takeaways</a></li>
   </ul>
 </nav>
@@ -3029,6 +3032,65 @@ vertical-align: -.125em;
 <li><strong>Scores</strong> are after extra time. Matches decided by a <strong>penalty shootout count as a draw</strong>.</li>
 <li><code>minutes_played</code> is about 90 for normal matches and about 120 with extra time, so counts like passes and pressures can later be scaled per 90 minutes.</li>
 </ul>
+<section id="predictors-coaches-can-control" class="level3">
+<h3 class="anchored" data-anchor-id="predictors-coaches-can-control">Predictors coaches can control</h3>
+<p>On top of the Step 5 stats, we add the predictors described in our report. StatsBomb’s pitch is 120 x 80 units (roughly yards), and every event is recorded from the acting team’s point of view (x = 0 is its own goal, x = 120 the opponent’s).</p>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 33%">
+<col style="width: 33%">
+<col style="width: 33%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Column</th>
+<th>Predictor</th>
+<th>How it is computed</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>possession_share</code></td>
+<td>Possession share</td>
+<td>Team passes / total passes in the match</td>
+</tr>
+<tr class="even">
+<td><code>long_ball_pct</code></td>
+<td>Directness</td>
+<td>Share of passes longer than 30 units</td>
+</tr>
+<tr class="odd">
+<td><code>fwd_dist_per_pass</code></td>
+<td>Directness</td>
+<td>Average forward distance per pass (end x minus start x)</td>
+</tr>
+<tr class="even">
+<td><code>ppda</code></td>
+<td>Pressing intensity</td>
+<td>Opponent passes in its own 60% of the pitch / our tackles, interceptions, fouls and challenges in that zone. Lower = more pressing</td>
+</tr>
+<tr class="odd">
+<td><code>pressing_height</code></td>
+<td>Pressing height</td>
+<td>Average distance from own goal of the team’s pressure events</td>
+</tr>
+<tr class="even">
+<td><code>crosses_per100_ft</code></td>
+<td>Crossing reliance</td>
+<td>Crosses per 100 passes in the final third (x of 80 or more)</td>
+</tr>
+<tr class="odd">
+<td><code>npxg_per_shot</code></td>
+<td>Chance quality</td>
+<td>Non-penalty xG per non-penalty shot (<code>NA</code> if the team had no shots)</td>
+</tr>
+<tr class="even">
+<td><code>aerial_win_pct</code></td>
+<td>Aerial strength</td>
+<td>Aerial duels won / all aerial duels</td>
+</tr>
+</tbody>
+</table>
 <div class="callout callout-style-default callout-note callout-titled">
 <div class="callout-header d-flex align-content-center">
 <div class="callout-icon-container">
@@ -3039,7 +3101,7 @@ Note
 </div>
 </div>
 <div class="callout-body-container callout-body">
-<p>The first run downloads the event file for every match (about 1 GB), which takes roughly 10-20 minutes. The finished table is saved to <code>team_match_stats.csv</code>, and later renders simply read that file.</p>
+<p>The first run downloads the event file for every match (about 1 GB), which takes roughly 4-10 minutes. The finished table is saved to <code>team_match_stats.csv</code>, and later renders simply read that file.</p>
 </div>
 </div>
 <div class="cell">
@@ -3051,111 +3113,181 @@ Note
 <span id="cb22-6"><a href="#cb22-6" aria-hidden="true" tabindex="-1"></a>  <span class="cf">if</span> (name <span class="sc">%in%</span> <span class="fu">names</span>(df)) df[[name]] <span class="cf">else</span> <span class="fu">rep</span>(<span class="cn">NA</span>, <span class="fu">nrow</span>(df))</span>
 <span id="cb22-7"><a href="#cb22-7" aria-hidden="true" tabindex="-1"></a>}</span>
 <span id="cb22-8"><a href="#cb22-8" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb22-9"><a href="#cb22-9" aria-hidden="true" tabindex="-1"></a><span class="co"># Summarise one match&#39;s events into one row per team (same stats as Step 5)</span></span>
-<span id="cb22-10"><a href="#cb22-10" aria-hidden="true" tabindex="-1"></a>summarise_match <span class="ot">&lt;-</span> <span class="cf">function</span>(match_id) {</span>
-<span id="cb22-11"><a href="#cb22-11" aria-hidden="true" tabindex="-1"></a>  ev <span class="ot">&lt;-</span> <span class="fu">fromJSON</span>(<span class="fu">paste0</span>(base_url, <span class="st">&quot;events/&quot;</span>, match_id, <span class="st">&quot;.json&quot;</span>), <span class="at">flatten =</span> <span class="cn">TRUE</span>)</span>
-<span id="cb22-12"><a href="#cb22-12" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb22-13"><a href="#cb22-13" aria-hidden="true" tabindex="-1"></a>  ev <span class="ot">&lt;-</span> <span class="fu">data.frame</span>(</span>
-<span id="cb22-14"><a href="#cb22-14" aria-hidden="true" tabindex="-1"></a>    <span class="at">team         =</span> ev<span class="sc">$</span>team.name,</span>
-<span id="cb22-15"><a href="#cb22-15" aria-hidden="true" tabindex="-1"></a>    <span class="at">type         =</span> ev<span class="sc">$</span>type.name,</span>
-<span id="cb22-16"><a href="#cb22-16" aria-hidden="true" tabindex="-1"></a>    <span class="at">period       =</span> ev<span class="sc">$</span>period,</span>
-<span id="cb22-17"><a href="#cb22-17" aria-hidden="true" tabindex="-1"></a>    <span class="at">minute       =</span> ev<span class="sc">$</span>minute,</span>
-<span id="cb22-18"><a href="#cb22-18" aria-hidden="true" tabindex="-1"></a>    <span class="at">pass_length  =</span> <span class="fu">col_or_na</span>(ev, <span class="st">&quot;pass.length&quot;</span>),</span>
-<span id="cb22-19"><a href="#cb22-19" aria-hidden="true" tabindex="-1"></a>    <span class="at">pass_outcome =</span> <span class="fu">col_or_na</span>(ev, <span class="st">&quot;pass.outcome.name&quot;</span>),</span>
-<span id="cb22-20"><a href="#cb22-20" aria-hidden="true" tabindex="-1"></a>    <span class="at">pass_cross   =</span> <span class="fu">col_or_na</span>(ev, <span class="st">&quot;pass.cross&quot;</span>),</span>
-<span id="cb22-21"><a href="#cb22-21" aria-hidden="true" tabindex="-1"></a>    <span class="at">xg           =</span> <span class="fu">col_or_na</span>(ev, <span class="st">&quot;shot.statsbomb_xg&quot;</span>),</span>
-<span id="cb22-22"><a href="#cb22-22" aria-hidden="true" tabindex="-1"></a>    <span class="at">formation    =</span> <span class="fu">col_or_na</span>(ev, <span class="st">&quot;tactics.formation&quot;</span>)</span>
-<span id="cb22-23"><a href="#cb22-23" aria-hidden="true" tabindex="-1"></a>  )</span>
-<span id="cb22-24"><a href="#cb22-24" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb22-25"><a href="#cb22-25" aria-hidden="true" tabindex="-1"></a>  <span class="co"># Starting formation for each team</span></span>
-<span id="cb22-26"><a href="#cb22-26" aria-hidden="true" tabindex="-1"></a>  formations <span class="ot">&lt;-</span> ev <span class="sc">%&gt;%</span></span>
-<span id="cb22-27"><a href="#cb22-27" aria-hidden="true" tabindex="-1"></a>    <span class="fu">filter</span>(type <span class="sc">==</span> <span class="st">&quot;Starting XI&quot;</span>) <span class="sc">%&gt;%</span></span>
-<span id="cb22-28"><a href="#cb22-28" aria-hidden="true" tabindex="-1"></a>    <span class="fu">select</span>(team, formation)</span>
-<span id="cb22-29"><a href="#cb22-29" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb22-30"><a href="#cb22-30" aria-hidden="true" tabindex="-1"></a>  ev <span class="sc">%&gt;%</span></span>
-<span id="cb22-31"><a href="#cb22-31" aria-hidden="true" tabindex="-1"></a>    <span class="fu">filter</span>(period <span class="sc">&lt;</span> <span class="dv">5</span>) <span class="sc">%&gt;%</span>                       <span class="co"># leave out penalty shootouts</span></span>
-<span id="cb22-32"><a href="#cb22-32" aria-hidden="true" tabindex="-1"></a>    <span class="fu">group_by</span>(team) <span class="sc">%&gt;%</span></span>
-<span id="cb22-33"><a href="#cb22-33" aria-hidden="true" tabindex="-1"></a>    <span class="fu">summarise</span>(</span>
-<span id="cb22-34"><a href="#cb22-34" aria-hidden="true" tabindex="-1"></a>      <span class="at">passes          =</span> <span class="fu">sum</span>(type <span class="sc">==</span> <span class="st">&quot;Pass&quot;</span>),</span>
-<span id="cb22-35"><a href="#cb22-35" aria-hidden="true" tabindex="-1"></a>      <span class="at">pass_completion =</span> <span class="fu">mean</span>(<span class="fu">is.na</span>(pass_outcome[type <span class="sc">==</span> <span class="st">&quot;Pass&quot;</span>])),</span>
-<span id="cb22-36"><a href="#cb22-36" aria-hidden="true" tabindex="-1"></a>      <span class="at">long_ball_pct   =</span> <span class="fu">mean</span>(pass_length[type <span class="sc">==</span> <span class="st">&quot;Pass&quot;</span>] <span class="sc">&gt;</span> <span class="dv">30</span>, <span class="at">na.rm =</span> <span class="cn">TRUE</span>),</span>
-<span id="cb22-37"><a href="#cb22-37" aria-hidden="true" tabindex="-1"></a>      <span class="at">crosses         =</span> <span class="fu">sum</span>(pass_cross <span class="sc">%in%</span> <span class="cn">TRUE</span>),</span>
-<span id="cb22-38"><a href="#cb22-38" aria-hidden="true" tabindex="-1"></a>      <span class="at">pressures       =</span> <span class="fu">sum</span>(type <span class="sc">==</span> <span class="st">&quot;Pressure&quot;</span>),</span>
-<span id="cb22-39"><a href="#cb22-39" aria-hidden="true" tabindex="-1"></a>      <span class="at">shots           =</span> <span class="fu">sum</span>(type <span class="sc">==</span> <span class="st">&quot;Shot&quot;</span>),</span>
-<span id="cb22-40"><a href="#cb22-40" aria-hidden="true" tabindex="-1"></a>      <span class="at">xG              =</span> <span class="fu">sum</span>(xg, <span class="at">na.rm =</span> <span class="cn">TRUE</span>),</span>
-<span id="cb22-41"><a href="#cb22-41" aria-hidden="true" tabindex="-1"></a>      <span class="at">.groups =</span> <span class="st">&quot;drop&quot;</span></span>
-<span id="cb22-42"><a href="#cb22-42" aria-hidden="true" tabindex="-1"></a>    ) <span class="sc">%&gt;%</span></span>
-<span id="cb22-43"><a href="#cb22-43" aria-hidden="true" tabindex="-1"></a>    <span class="fu">mutate</span>(<span class="at">possession_share =</span> passes <span class="sc">/</span> <span class="fu">sum</span>(passes),</span>
-<span id="cb22-44"><a href="#cb22-44" aria-hidden="true" tabindex="-1"></a>           <span class="at">minutes_played   =</span> <span class="fu">max</span>(ev<span class="sc">$</span>minute[ev<span class="sc">$</span>period <span class="sc">&lt;</span> <span class="dv">5</span>]) <span class="sc">+</span> <span class="dv">1</span>,  <span class="co"># 90+ or 120+ with extra time</span></span>
-<span id="cb22-45"><a href="#cb22-45" aria-hidden="true" tabindex="-1"></a>           <span class="at">match_id         =</span> match_id) <span class="sc">%&gt;%</span></span>
-<span id="cb22-46"><a href="#cb22-46" aria-hidden="true" tabindex="-1"></a>    <span class="fu">left_join</span>(formations, <span class="at">by =</span> <span class="st">&quot;team&quot;</span>)</span>
-<span id="cb22-47"><a href="#cb22-47" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb22-9"><a href="#cb22-9" aria-hidden="true" tabindex="-1"></a><span class="co"># Helper: pull the x coordinate out of a StatsBomb location list column.</span></span>
+<span id="cb22-10"><a href="#cb22-10" aria-hidden="true" tabindex="-1"></a><span class="co"># StatsBomb&#39;s pitch is 120 x 80 units (about yards). Every event is recorded from</span></span>
+<span id="cb22-11"><a href="#cb22-11" aria-hidden="true" tabindex="-1"></a><span class="co"># the acting team&#39;s point of view: x = 0 is its own goal, x = 120 is the opponent&#39;s goal.</span></span>
+<span id="cb22-12"><a href="#cb22-12" aria-hidden="true" tabindex="-1"></a>get_x <span class="ot">&lt;-</span> <span class="cf">function</span>(loc) {</span>
+<span id="cb22-13"><a href="#cb22-13" aria-hidden="true" tabindex="-1"></a>  <span class="cf">if</span> (<span class="fu">is.null</span>(loc)) <span class="fu">return</span>(<span class="fu">rep</span>(<span class="cn">NA_real_</span>, <span class="dv">0</span>))</span>
+<span id="cb22-14"><a href="#cb22-14" aria-hidden="true" tabindex="-1"></a>  <span class="fu">vapply</span>(loc, <span class="cf">function</span>(p) <span class="cf">if</span> (<span class="fu">length</span>(p) <span class="sc">&gt;=</span> <span class="dv">1</span>) <span class="fu">as.numeric</span>(p[<span class="dv">1</span>]) <span class="cf">else</span> <span class="cn">NA_real_</span>, <span class="fu">numeric</span>(<span class="dv">1</span>))</span>
+<span id="cb22-15"><a href="#cb22-15" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb22-16"><a href="#cb22-16" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-17"><a href="#cb22-17" aria-hidden="true" tabindex="-1"></a><span class="co"># Summarise one match&#39;s events into one row per team</span></span>
+<span id="cb22-18"><a href="#cb22-18" aria-hidden="true" tabindex="-1"></a>summarise_match <span class="ot">&lt;-</span> <span class="cf">function</span>(match_id) {</span>
+<span id="cb22-19"><a href="#cb22-19" aria-hidden="true" tabindex="-1"></a>  raw <span class="ot">&lt;-</span> <span class="fu">fromJSON</span>(<span class="fu">paste0</span>(base_url, <span class="st">&quot;events/&quot;</span>, match_id, <span class="st">&quot;.json&quot;</span>), <span class="at">flatten =</span> <span class="cn">TRUE</span>)</span>
+<span id="cb22-20"><a href="#cb22-20" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-21"><a href="#cb22-21" aria-hidden="true" tabindex="-1"></a>  <span class="co"># Aerial duels won are flagged on passes, clearances, shots and miscontrols</span></span>
+<span id="cb22-22"><a href="#cb22-22" aria-hidden="true" tabindex="-1"></a>  won_cols   <span class="ot">&lt;-</span> <span class="fu">grep</span>(<span class="st">&quot;aerial_won$&quot;</span>, <span class="fu">names</span>(raw), <span class="at">value =</span> <span class="cn">TRUE</span>)</span>
+<span id="cb22-23"><a href="#cb22-23" aria-hidden="true" tabindex="-1"></a>  aerial_won <span class="ot">&lt;-</span> <span class="cf">if</span> (<span class="fu">length</span>(won_cols) <span class="sc">&gt;</span> <span class="dv">0</span>) {</span>
+<span id="cb22-24"><a href="#cb22-24" aria-hidden="true" tabindex="-1"></a>    <span class="fu">rowSums</span>(<span class="fu">sapply</span>(won_cols, <span class="cf">function</span>(n) raw[[n]] <span class="sc">%in%</span> <span class="cn">TRUE</span>)) <span class="sc">&gt;</span> <span class="dv">0</span></span>
+<span id="cb22-25"><a href="#cb22-25" aria-hidden="true" tabindex="-1"></a>  } <span class="cf">else</span> <span class="fu">rep</span>(<span class="cn">FALSE</span>, <span class="fu">nrow</span>(raw))</span>
+<span id="cb22-26"><a href="#cb22-26" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-27"><a href="#cb22-27" aria-hidden="true" tabindex="-1"></a>  ev <span class="ot">&lt;-</span> <span class="fu">data.frame</span>(</span>
+<span id="cb22-28"><a href="#cb22-28" aria-hidden="true" tabindex="-1"></a>    <span class="at">team         =</span> raw<span class="sc">$</span>team.name,</span>
+<span id="cb22-29"><a href="#cb22-29" aria-hidden="true" tabindex="-1"></a>    <span class="at">type         =</span> raw<span class="sc">$</span>type.name,</span>
+<span id="cb22-30"><a href="#cb22-30" aria-hidden="true" tabindex="-1"></a>    <span class="at">period       =</span> raw<span class="sc">$</span>period,</span>
+<span id="cb22-31"><a href="#cb22-31" aria-hidden="true" tabindex="-1"></a>    <span class="at">minute       =</span> raw<span class="sc">$</span>minute,</span>
+<span id="cb22-32"><a href="#cb22-32" aria-hidden="true" tabindex="-1"></a>    <span class="at">x            =</span> <span class="fu">get_x</span>(raw<span class="sc">$</span>location),</span>
+<span id="cb22-33"><a href="#cb22-33" aria-hidden="true" tabindex="-1"></a>    <span class="at">end_x        =</span> <span class="fu">get_x</span>(<span class="fu">col_or_na</span>(raw, <span class="st">&quot;pass.end_location&quot;</span>)),</span>
+<span id="cb22-34"><a href="#cb22-34" aria-hidden="true" tabindex="-1"></a>    <span class="at">pass_length  =</span> <span class="fu">col_or_na</span>(raw, <span class="st">&quot;pass.length&quot;</span>),</span>
+<span id="cb22-35"><a href="#cb22-35" aria-hidden="true" tabindex="-1"></a>    <span class="at">pass_outcome =</span> <span class="fu">col_or_na</span>(raw, <span class="st">&quot;pass.outcome.name&quot;</span>),</span>
+<span id="cb22-36"><a href="#cb22-36" aria-hidden="true" tabindex="-1"></a>    <span class="at">pass_cross   =</span> <span class="fu">col_or_na</span>(raw, <span class="st">&quot;pass.cross&quot;</span>),</span>
+<span id="cb22-37"><a href="#cb22-37" aria-hidden="true" tabindex="-1"></a>    <span class="at">duel_type    =</span> <span class="fu">col_or_na</span>(raw, <span class="st">&quot;duel.type.name&quot;</span>),</span>
+<span id="cb22-38"><a href="#cb22-38" aria-hidden="true" tabindex="-1"></a>    <span class="at">shot_type    =</span> <span class="fu">col_or_na</span>(raw, <span class="st">&quot;shot.type.name&quot;</span>),</span>
+<span id="cb22-39"><a href="#cb22-39" aria-hidden="true" tabindex="-1"></a>    <span class="at">xg           =</span> <span class="fu">col_or_na</span>(raw, <span class="st">&quot;shot.statsbomb_xg&quot;</span>),</span>
+<span id="cb22-40"><a href="#cb22-40" aria-hidden="true" tabindex="-1"></a>    <span class="at">aerial_won   =</span> aerial_won,</span>
+<span id="cb22-41"><a href="#cb22-41" aria-hidden="true" tabindex="-1"></a>    <span class="at">formation    =</span> <span class="fu">col_or_na</span>(raw, <span class="st">&quot;tactics.formation&quot;</span>)</span>
+<span id="cb22-42"><a href="#cb22-42" aria-hidden="true" tabindex="-1"></a>  )</span>
+<span id="cb22-43"><a href="#cb22-43" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-44"><a href="#cb22-44" aria-hidden="true" tabindex="-1"></a>  <span class="co"># Starting formation for each team</span></span>
+<span id="cb22-45"><a href="#cb22-45" aria-hidden="true" tabindex="-1"></a>  formations <span class="ot">&lt;-</span> ev <span class="sc">%&gt;%</span></span>
+<span id="cb22-46"><a href="#cb22-46" aria-hidden="true" tabindex="-1"></a>    <span class="fu">filter</span>(type <span class="sc">==</span> <span class="st">&quot;Starting XI&quot;</span>) <span class="sc">%&gt;%</span></span>
+<span id="cb22-47"><a href="#cb22-47" aria-hidden="true" tabindex="-1"></a>    <span class="fu">select</span>(team, formation)</span>
 <span id="cb22-48"><a href="#cb22-48" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb22-49"><a href="#cb22-49" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> (<span class="fu">file.exists</span>(out_file)) {</span>
-<span id="cb22-50"><a href="#cb22-50" aria-hidden="true" tabindex="-1"></a>  team_match_stats <span class="ot">&lt;-</span> <span class="fu">read.csv</span>(out_file)</span>
-<span id="cb22-51"><a href="#cb22-51" aria-hidden="true" tabindex="-1"></a>} <span class="cf">else</span> {</span>
-<span id="cb22-52"><a href="#cb22-52" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb22-53"><a href="#cb22-53" aria-hidden="true" tabindex="-1"></a>  <span class="co"># 7a. Match information for all six tournaments</span></span>
-<span id="cb22-54"><a href="#cb22-54" aria-hidden="true" tabindex="-1"></a>  all_matches <span class="ot">&lt;-</span> <span class="fu">bind_rows</span>(<span class="fu">lapply</span>(<span class="fu">seq_len</span>(<span class="fu">nrow</span>(intl)), <span class="cf">function</span>(i) {</span>
-<span id="cb22-55"><a href="#cb22-55" aria-hidden="true" tabindex="-1"></a>    m <span class="ot">&lt;-</span> <span class="fu">fromJSON</span>(<span class="fu">paste0</span>(base_url, <span class="st">&quot;matches/&quot;</span>, intl<span class="sc">$</span>competition_id[i], <span class="st">&quot;/&quot;</span>,</span>
-<span id="cb22-56"><a href="#cb22-56" aria-hidden="true" tabindex="-1"></a>                         intl<span class="sc">$</span>season_id[i], <span class="st">&quot;.json&quot;</span>), <span class="at">flatten =</span> <span class="cn">TRUE</span>)</span>
-<span id="cb22-57"><a href="#cb22-57" aria-hidden="true" tabindex="-1"></a>    <span class="fu">data.frame</span>(</span>
-<span id="cb22-58"><a href="#cb22-58" aria-hidden="true" tabindex="-1"></a>      <span class="at">match_id   =</span> m<span class="sc">$</span>match_id,</span>
-<span id="cb22-59"><a href="#cb22-59" aria-hidden="true" tabindex="-1"></a>      <span class="at">tournament =</span> <span class="fu">paste</span>(intl<span class="sc">$</span>competition_name[i], intl<span class="sc">$</span>season_name[i]),</span>
-<span id="cb22-60"><a href="#cb22-60" aria-hidden="true" tabindex="-1"></a>      <span class="at">match_date =</span> m<span class="sc">$</span>match_date,</span>
-<span id="cb22-61"><a href="#cb22-61" aria-hidden="true" tabindex="-1"></a>      <span class="at">stage      =</span> m<span class="sc">$</span>competition_stage.name,</span>
-<span id="cb22-62"><a href="#cb22-62" aria-hidden="true" tabindex="-1"></a>      <span class="at">home_team  =</span> m<span class="sc">$</span>home_team.home_team_name,</span>
-<span id="cb22-63"><a href="#cb22-63" aria-hidden="true" tabindex="-1"></a>      <span class="at">away_team  =</span> m<span class="sc">$</span>away_team.away_team_name,</span>
-<span id="cb22-64"><a href="#cb22-64" aria-hidden="true" tabindex="-1"></a>      <span class="at">home_score =</span> m<span class="sc">$</span>home_score,</span>
-<span id="cb22-65"><a href="#cb22-65" aria-hidden="true" tabindex="-1"></a>      <span class="at">away_score =</span> m<span class="sc">$</span>away_score</span>
-<span id="cb22-66"><a href="#cb22-66" aria-hidden="true" tabindex="-1"></a>    )</span>
-<span id="cb22-67"><a href="#cb22-67" aria-hidden="true" tabindex="-1"></a>  }))</span>
-<span id="cb22-68"><a href="#cb22-68" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb22-69"><a href="#cb22-69" aria-hidden="true" tabindex="-1"></a>  <span class="co"># 7b. Summarise every match (with a progress message every 25 matches)</span></span>
-<span id="cb22-70"><a href="#cb22-70" aria-hidden="true" tabindex="-1"></a>  stats_list <span class="ot">&lt;-</span> <span class="fu">vector</span>(<span class="st">&quot;list&quot;</span>, <span class="fu">nrow</span>(all_matches))</span>
-<span id="cb22-71"><a href="#cb22-71" aria-hidden="true" tabindex="-1"></a>  <span class="cf">for</span> (i <span class="cf">in</span> <span class="fu">seq_len</span>(<span class="fu">nrow</span>(all_matches))) {</span>
-<span id="cb22-72"><a href="#cb22-72" aria-hidden="true" tabindex="-1"></a>    stats_list[[i]] <span class="ot">&lt;-</span> <span class="fu">tryCatch</span>(</span>
-<span id="cb22-73"><a href="#cb22-73" aria-hidden="true" tabindex="-1"></a>      <span class="fu">summarise_match</span>(all_matches<span class="sc">$</span>match_id[i]),</span>
-<span id="cb22-74"><a href="#cb22-74" aria-hidden="true" tabindex="-1"></a>      <span class="at">error =</span> <span class="cf">function</span>(e) {</span>
-<span id="cb22-75"><a href="#cb22-75" aria-hidden="true" tabindex="-1"></a>        <span class="fu">message</span>(<span class="st">&quot;Failed on match &quot;</span>, all_matches<span class="sc">$</span>match_id[i], <span class="st">&quot;: &quot;</span>, <span class="fu">conditionMessage</span>(e))</span>
-<span id="cb22-76"><a href="#cb22-76" aria-hidden="true" tabindex="-1"></a>        <span class="cn">NULL</span></span>
-<span id="cb22-77"><a href="#cb22-77" aria-hidden="true" tabindex="-1"></a>      }</span>
-<span id="cb22-78"><a href="#cb22-78" aria-hidden="true" tabindex="-1"></a>    )</span>
-<span id="cb22-79"><a href="#cb22-79" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> (i <span class="sc">%%</span> <span class="dv">25</span> <span class="sc">==</span> <span class="dv">0</span>) <span class="fu">message</span>(i, <span class="st">&quot; of &quot;</span>, <span class="fu">nrow</span>(all_matches), <span class="st">&quot; matches done&quot;</span>)</span>
-<span id="cb22-80"><a href="#cb22-80" aria-hidden="true" tabindex="-1"></a>  }</span>
-<span id="cb22-81"><a href="#cb22-81" aria-hidden="true" tabindex="-1"></a>  team_stats <span class="ot">&lt;-</span> <span class="fu">bind_rows</span>(stats_list)</span>
-<span id="cb22-82"><a href="#cb22-82" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb22-83"><a href="#cb22-83" aria-hidden="true" tabindex="-1"></a>  <span class="co"># 7c. Add the opponent, goals, and result for each team.</span></span>
-<span id="cb22-84"><a href="#cb22-84" aria-hidden="true" tabindex="-1"></a>  <span class="co">#     Score is after extra time; penalty shootouts count as a draw.</span></span>
-<span id="cb22-85"><a href="#cb22-85" aria-hidden="true" tabindex="-1"></a>  team_match_stats <span class="ot">&lt;-</span> team_stats <span class="sc">%&gt;%</span></span>
-<span id="cb22-86"><a href="#cb22-86" aria-hidden="true" tabindex="-1"></a>    <span class="fu">left_join</span>(all_matches, <span class="at">by =</span> <span class="st">&quot;match_id&quot;</span>) <span class="sc">%&gt;%</span></span>
-<span id="cb22-87"><a href="#cb22-87" aria-hidden="true" tabindex="-1"></a>    <span class="fu">mutate</span>(</span>
-<span id="cb22-88"><a href="#cb22-88" aria-hidden="true" tabindex="-1"></a>      <span class="at">is_home       =</span> team <span class="sc">==</span> home_team,</span>
-<span id="cb22-89"><a href="#cb22-89" aria-hidden="true" tabindex="-1"></a>      <span class="at">opponent      =</span> <span class="fu">ifelse</span>(is_home, away_team, home_team),</span>
-<span id="cb22-90"><a href="#cb22-90" aria-hidden="true" tabindex="-1"></a>      <span class="at">goals_for     =</span> <span class="fu">ifelse</span>(is_home, home_score, away_score),</span>
-<span id="cb22-91"><a href="#cb22-91" aria-hidden="true" tabindex="-1"></a>      <span class="at">goals_against =</span> <span class="fu">ifelse</span>(is_home, away_score, home_score),</span>
-<span id="cb22-92"><a href="#cb22-92" aria-hidden="true" tabindex="-1"></a>      <span class="at">result        =</span> <span class="fu">case_when</span>(goals_for <span class="sc">&gt;</span> goals_against <span class="sc">~</span> <span class="st">&quot;Win&quot;</span>,</span>
-<span id="cb22-93"><a href="#cb22-93" aria-hidden="true" tabindex="-1"></a>                                goals_for <span class="sc">==</span> goals_against <span class="sc">~</span> <span class="st">&quot;Draw&quot;</span>,</span>
-<span id="cb22-94"><a href="#cb22-94" aria-hidden="true" tabindex="-1"></a>                                <span class="cn">TRUE</span> <span class="sc">~</span> <span class="st">&quot;Loss&quot;</span>)</span>
-<span id="cb22-95"><a href="#cb22-95" aria-hidden="true" tabindex="-1"></a>    ) <span class="sc">%&gt;%</span></span>
-<span id="cb22-96"><a href="#cb22-96" aria-hidden="true" tabindex="-1"></a>    <span class="fu">select</span>(match_id, tournament, match_date, stage, team, opponent, is_home,</span>
-<span id="cb22-97"><a href="#cb22-97" aria-hidden="true" tabindex="-1"></a>           goals_for, goals_against, result, formation, minutes_played,</span>
-<span id="cb22-98"><a href="#cb22-98" aria-hidden="true" tabindex="-1"></a>           passes, pass_completion, long_ball_pct, crosses, pressures,</span>
-<span id="cb22-99"><a href="#cb22-99" aria-hidden="true" tabindex="-1"></a>           shots, xG, possession_share) <span class="sc">%&gt;%</span></span>
-<span id="cb22-100"><a href="#cb22-100" aria-hidden="true" tabindex="-1"></a>    <span class="fu">arrange</span>(match_date, match_id, team)</span>
-<span id="cb22-101"><a href="#cb22-101" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb22-102"><a href="#cb22-102" aria-hidden="true" tabindex="-1"></a>  <span class="fu">write.csv</span>(team_match_stats, out_file, <span class="at">row.names =</span> <span class="cn">FALSE</span>)</span>
-<span id="cb22-103"><a href="#cb22-103" aria-hidden="true" tabindex="-1"></a>}</span>
-<span id="cb22-104"><a href="#cb22-104" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb22-105"><a href="#cb22-105" aria-hidden="true" tabindex="-1"></a><span class="co"># Formation is stored as a number (e.g. 4231). Turn it into a readable</span></span>
-<span id="cb22-106"><a href="#cb22-106" aria-hidden="true" tabindex="-1"></a><span class="co"># category label (e.g. &quot;4-2-3-1&quot;) so R treats it as a factor, not a number.</span></span>
-<span id="cb22-107"><a href="#cb22-107" aria-hidden="true" tabindex="-1"></a>team_match_stats<span class="sc">$</span>formation <span class="ot">&lt;-</span> <span class="fu">sapply</span>(</span>
-<span id="cb22-108"><a href="#cb22-108" aria-hidden="true" tabindex="-1"></a>  <span class="fu">strsplit</span>(<span class="fu">gsub</span>(<span class="st">&quot;-&quot;</span>, <span class="st">&quot;&quot;</span>, <span class="fu">as.character</span>(team_match_stats<span class="sc">$</span>formation)), <span class="st">&quot;&quot;</span>),</span>
-<span id="cb22-109"><a href="#cb22-109" aria-hidden="true" tabindex="-1"></a>  paste, <span class="at">collapse =</span> <span class="st">&quot;-&quot;</span></span>
-<span id="cb22-110"><a href="#cb22-110" aria-hidden="true" tabindex="-1"></a>)</span>
-<span id="cb22-111"><a href="#cb22-111" aria-hidden="true" tabindex="-1"></a></span>
-<span id="cb22-112"><a href="#cb22-112" aria-hidden="true" tabindex="-1"></a><span class="co"># 7d. Quick checks</span></span>
-<span id="cb22-113"><a href="#cb22-113" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">&quot;Rows:&quot;</span>, <span class="fu">nrow</span>(team_match_stats), <span class="st">&quot;(should be 2 x number of matches)</span><span class="sc">\n</span><span class="st">&quot;</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<span id="cb22-49"><a href="#cb22-49" aria-hidden="true" tabindex="-1"></a>  ev <span class="ot">&lt;-</span> ev <span class="sc">%&gt;%</span> <span class="fu">filter</span>(period <span class="sc">&lt;</span> <span class="dv">5</span>)                <span class="co"># leave out penalty shootouts</span></span>
+<span id="cb22-50"><a href="#cb22-50" aria-hidden="true" tabindex="-1"></a>  teams <span class="ot">&lt;-</span> <span class="fu">unique</span>(ev<span class="sc">$</span>team)</span>
+<span id="cb22-51"><a href="#cb22-51" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-52"><a href="#cb22-52" aria-hidden="true" tabindex="-1"></a>  <span class="co"># Defensive actions used for PPDA: tackles, interceptions, fouls, and</span></span>
+<span id="cb22-53"><a href="#cb22-53" aria-hidden="true" tabindex="-1"></a>  <span class="co"># challenges (a &quot;Dribbled Past&quot; event is a challenge the defender lost)</span></span>
+<span id="cb22-54"><a href="#cb22-54" aria-hidden="true" tabindex="-1"></a>  ev <span class="ot">&lt;-</span> ev <span class="sc">%&gt;%</span></span>
+<span id="cb22-55"><a href="#cb22-55" aria-hidden="true" tabindex="-1"></a>    <span class="fu">mutate</span>(<span class="at">def_action =</span> (type <span class="sc">==</span> <span class="st">&quot;Duel&quot;</span> <span class="sc">&amp;</span> duel_type <span class="sc">%in%</span> <span class="st">&quot;Tackle&quot;</span>) <span class="sc">|</span></span>
+<span id="cb22-56"><a href="#cb22-56" aria-hidden="true" tabindex="-1"></a>                        type <span class="sc">%in%</span> <span class="fu">c</span>(<span class="st">&quot;Interception&quot;</span>, <span class="st">&quot;Foul Committed&quot;</span>, <span class="st">&quot;Dribbled Past&quot;</span>))</span>
+<span id="cb22-57"><a href="#cb22-57" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-58"><a href="#cb22-58" aria-hidden="true" tabindex="-1"></a>  team_rows <span class="ot">&lt;-</span> ev <span class="sc">%&gt;%</span></span>
+<span id="cb22-59"><a href="#cb22-59" aria-hidden="true" tabindex="-1"></a>    <span class="fu">group_by</span>(team) <span class="sc">%&gt;%</span></span>
+<span id="cb22-60"><a href="#cb22-60" aria-hidden="true" tabindex="-1"></a>    <span class="fu">summarise</span>(</span>
+<span id="cb22-61"><a href="#cb22-61" aria-hidden="true" tabindex="-1"></a>      <span class="co"># --- original Step 5 stats (kept as they were) ---</span></span>
+<span id="cb22-62"><a href="#cb22-62" aria-hidden="true" tabindex="-1"></a>      <span class="at">passes          =</span> <span class="fu">sum</span>(type <span class="sc">==</span> <span class="st">&quot;Pass&quot;</span>),</span>
+<span id="cb22-63"><a href="#cb22-63" aria-hidden="true" tabindex="-1"></a>      <span class="at">pass_completion =</span> <span class="fu">mean</span>(<span class="fu">is.na</span>(pass_outcome[type <span class="sc">==</span> <span class="st">&quot;Pass&quot;</span>])),</span>
+<span id="cb22-64"><a href="#cb22-64" aria-hidden="true" tabindex="-1"></a>      <span class="at">long_ball_pct   =</span> <span class="fu">mean</span>(pass_length[type <span class="sc">==</span> <span class="st">&quot;Pass&quot;</span>] <span class="sc">&gt;</span> <span class="dv">30</span>, <span class="at">na.rm =</span> <span class="cn">TRUE</span>),</span>
+<span id="cb22-65"><a href="#cb22-65" aria-hidden="true" tabindex="-1"></a>      <span class="at">crosses         =</span> <span class="fu">sum</span>(pass_cross <span class="sc">%in%</span> <span class="cn">TRUE</span>),</span>
+<span id="cb22-66"><a href="#cb22-66" aria-hidden="true" tabindex="-1"></a>      <span class="at">pressures       =</span> <span class="fu">sum</span>(type <span class="sc">==</span> <span class="st">&quot;Pressure&quot;</span>),</span>
+<span id="cb22-67"><a href="#cb22-67" aria-hidden="true" tabindex="-1"></a>      <span class="at">shots           =</span> <span class="fu">sum</span>(type <span class="sc">==</span> <span class="st">&quot;Shot&quot;</span>),</span>
+<span id="cb22-68"><a href="#cb22-68" aria-hidden="true" tabindex="-1"></a>      <span class="at">xG              =</span> <span class="fu">sum</span>(xg, <span class="at">na.rm =</span> <span class="cn">TRUE</span>),</span>
+<span id="cb22-69"><a href="#cb22-69" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-70"><a href="#cb22-70" aria-hidden="true" tabindex="-1"></a>      <span class="co"># --- new predictors ---</span></span>
+<span id="cb22-71"><a href="#cb22-71" aria-hidden="true" tabindex="-1"></a>      <span class="co"># Directness: average forward distance per pass (end x minus start x)</span></span>
+<span id="cb22-72"><a href="#cb22-72" aria-hidden="true" tabindex="-1"></a>      <span class="at">fwd_dist_per_pass =</span> <span class="fu">mean</span>(end_x[type <span class="sc">==</span> <span class="st">&quot;Pass&quot;</span>] <span class="sc">-</span> x[type <span class="sc">==</span> <span class="st">&quot;Pass&quot;</span>], <span class="at">na.rm =</span> <span class="cn">TRUE</span>),</span>
+<span id="cb22-73"><a href="#cb22-73" aria-hidden="true" tabindex="-1"></a>      <span class="co"># Pressing height: average distance from own goal of the team&#39;s pressures</span></span>
+<span id="cb22-74"><a href="#cb22-74" aria-hidden="true" tabindex="-1"></a>      <span class="at">pressing_height   =</span> <span class="fu">mean</span>(x[type <span class="sc">==</span> <span class="st">&quot;Pressure&quot;</span>], <span class="at">na.rm =</span> <span class="cn">TRUE</span>),</span>
+<span id="cb22-75"><a href="#cb22-75" aria-hidden="true" tabindex="-1"></a>      <span class="co"># Crossing reliance: crosses per 100 passes in the final third (x &gt;= 80)</span></span>
+<span id="cb22-76"><a href="#cb22-76" aria-hidden="true" tabindex="-1"></a>      <span class="at">final_third_passes =</span> <span class="fu">sum</span>(type <span class="sc">==</span> <span class="st">&quot;Pass&quot;</span> <span class="sc">&amp;</span> x <span class="sc">&gt;=</span> <span class="dv">80</span>, <span class="at">na.rm =</span> <span class="cn">TRUE</span>),</span>
+<span id="cb22-77"><a href="#cb22-77" aria-hidden="true" tabindex="-1"></a>      <span class="at">crosses_per100_ft  =</span> <span class="dv">100</span> <span class="sc">*</span> <span class="fu">sum</span>(pass_cross <span class="sc">%in%</span> <span class="cn">TRUE</span> <span class="sc">&amp;</span> x <span class="sc">&gt;=</span> <span class="dv">80</span>, <span class="at">na.rm =</span> <span class="cn">TRUE</span>) <span class="sc">/</span></span>
+<span id="cb22-78"><a href="#cb22-78" aria-hidden="true" tabindex="-1"></a>                           final_third_passes,</span>
+<span id="cb22-79"><a href="#cb22-79" aria-hidden="true" tabindex="-1"></a>      <span class="co"># Chance quality: non-penalty xG per non-penalty shot</span></span>
+<span id="cb22-80"><a href="#cb22-80" aria-hidden="true" tabindex="-1"></a>      <span class="at">np_shots          =</span> <span class="fu">sum</span>(type <span class="sc">==</span> <span class="st">&quot;Shot&quot;</span> <span class="sc">&amp;</span> <span class="sc">!</span>(shot_type <span class="sc">%in%</span> <span class="st">&quot;Penalty&quot;</span>)),</span>
+<span id="cb22-81"><a href="#cb22-81" aria-hidden="true" tabindex="-1"></a>      <span class="at">npxg_per_shot     =</span> <span class="fu">ifelse</span>(np_shots <span class="sc">&gt;</span> <span class="dv">0</span>,</span>
+<span id="cb22-82"><a href="#cb22-82" aria-hidden="true" tabindex="-1"></a>                                 <span class="fu">sum</span>(xg[type <span class="sc">==</span> <span class="st">&quot;Shot&quot;</span> <span class="sc">&amp;</span> <span class="sc">!</span>(shot_type <span class="sc">%in%</span> <span class="st">&quot;Penalty&quot;</span>)],</span>
+<span id="cb22-83"><a href="#cb22-83" aria-hidden="true" tabindex="-1"></a>                                     <span class="at">na.rm =</span> <span class="cn">TRUE</span>) <span class="sc">/</span> np_shots,</span>
+<span id="cb22-84"><a href="#cb22-84" aria-hidden="true" tabindex="-1"></a>                                 <span class="cn">NA</span>),</span>
+<span id="cb22-85"><a href="#cb22-85" aria-hidden="true" tabindex="-1"></a>      <span class="co"># Aerial strength: share of aerial duels won</span></span>
+<span id="cb22-86"><a href="#cb22-86" aria-hidden="true" tabindex="-1"></a>      <span class="at">aerials_won       =</span> <span class="fu">sum</span>(aerial_won),</span>
+<span id="cb22-87"><a href="#cb22-87" aria-hidden="true" tabindex="-1"></a>      <span class="at">aerials_lost      =</span> <span class="fu">sum</span>(type <span class="sc">==</span> <span class="st">&quot;Duel&quot;</span> <span class="sc">&amp;</span> duel_type <span class="sc">%in%</span> <span class="st">&quot;Aerial Lost&quot;</span>),</span>
+<span id="cb22-88"><a href="#cb22-88" aria-hidden="true" tabindex="-1"></a>      <span class="at">aerial_win_pct    =</span> aerials_won <span class="sc">/</span> (aerials_won <span class="sc">+</span> aerials_lost),</span>
+<span id="cb22-89"><a href="#cb22-89" aria-hidden="true" tabindex="-1"></a>      <span class="at">.groups =</span> <span class="st">&quot;drop&quot;</span></span>
+<span id="cb22-90"><a href="#cb22-90" aria-hidden="true" tabindex="-1"></a>    ) <span class="sc">%&gt;%</span></span>
+<span id="cb22-91"><a href="#cb22-91" aria-hidden="true" tabindex="-1"></a>    <span class="fu">select</span>(<span class="sc">-</span>final_third_passes, <span class="sc">-</span>np_shots, <span class="sc">-</span>aerials_won, <span class="sc">-</span>aerials_lost)</span>
+<span id="cb22-92"><a href="#cb22-92" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-93"><a href="#cb22-93" aria-hidden="true" tabindex="-1"></a>  <span class="co"># Pressing intensity (PPDA), which needs both teams&#39; events:</span></span>
+<span id="cb22-94"><a href="#cb22-94" aria-hidden="true" tabindex="-1"></a>  <span class="co">#   opponent passes in its own 60% of the pitch (opponent x &lt; 72)</span></span>
+<span id="cb22-95"><a href="#cb22-95" aria-hidden="true" tabindex="-1"></a>  <span class="co">#   divided by our defensive actions in that same zone (our x &gt;= 48).</span></span>
+<span id="cb22-96"><a href="#cb22-96" aria-hidden="true" tabindex="-1"></a>  <span class="co">#   Lower PPDA = more pressing.</span></span>
+<span id="cb22-97"><a href="#cb22-97" aria-hidden="true" tabindex="-1"></a>  ppda <span class="ot">&lt;-</span> <span class="fu">sapply</span>(team_rows<span class="sc">$</span>team, <span class="cf">function</span>(tm) {</span>
+<span id="cb22-98"><a href="#cb22-98" aria-hidden="true" tabindex="-1"></a>    opp_passes  <span class="ot">&lt;-</span> <span class="fu">sum</span>(ev<span class="sc">$</span>team <span class="sc">!=</span> tm <span class="sc">&amp;</span> ev<span class="sc">$</span>type <span class="sc">==</span> <span class="st">&quot;Pass&quot;</span> <span class="sc">&amp;</span> ev<span class="sc">$</span>x <span class="sc">&lt;</span> <span class="dv">72</span>, <span class="at">na.rm =</span> <span class="cn">TRUE</span>)</span>
+<span id="cb22-99"><a href="#cb22-99" aria-hidden="true" tabindex="-1"></a>    our_actions <span class="ot">&lt;-</span> <span class="fu">sum</span>(ev<span class="sc">$</span>team <span class="sc">==</span> tm <span class="sc">&amp;</span> ev<span class="sc">$</span>def_action <span class="sc">&amp;</span> ev<span class="sc">$</span>x <span class="sc">&gt;=</span> <span class="dv">48</span>, <span class="at">na.rm =</span> <span class="cn">TRUE</span>)</span>
+<span id="cb22-100"><a href="#cb22-100" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> (our_actions <span class="sc">&gt;</span> <span class="dv">0</span>) opp_passes <span class="sc">/</span> our_actions <span class="cf">else</span> <span class="cn">NA</span></span>
+<span id="cb22-101"><a href="#cb22-101" aria-hidden="true" tabindex="-1"></a>  })</span>
+<span id="cb22-102"><a href="#cb22-102" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-103"><a href="#cb22-103" aria-hidden="true" tabindex="-1"></a>  team_rows <span class="sc">%&gt;%</span></span>
+<span id="cb22-104"><a href="#cb22-104" aria-hidden="true" tabindex="-1"></a>    <span class="fu">mutate</span>(<span class="at">ppda             =</span> ppda,</span>
+<span id="cb22-105"><a href="#cb22-105" aria-hidden="true" tabindex="-1"></a>           <span class="at">possession_share =</span> passes <span class="sc">/</span> <span class="fu">sum</span>(passes),</span>
+<span id="cb22-106"><a href="#cb22-106" aria-hidden="true" tabindex="-1"></a>           <span class="at">minutes_played   =</span> <span class="fu">max</span>(ev<span class="sc">$</span>minute) <span class="sc">+</span> <span class="dv">1</span>,   <span class="co"># 90+ or 120+ with extra time</span></span>
+<span id="cb22-107"><a href="#cb22-107" aria-hidden="true" tabindex="-1"></a>           <span class="at">match_id         =</span> match_id) <span class="sc">%&gt;%</span></span>
+<span id="cb22-108"><a href="#cb22-108" aria-hidden="true" tabindex="-1"></a>    <span class="fu">left_join</span>(formations, <span class="at">by =</span> <span class="st">&quot;team&quot;</span>)</span>
+<span id="cb22-109"><a href="#cb22-109" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb22-110"><a href="#cb22-110" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-111"><a href="#cb22-111" aria-hidden="true" tabindex="-1"></a><span class="co"># Rebuild if the file is missing or was made before the new predictors were added</span></span>
+<span id="cb22-112"><a href="#cb22-112" aria-hidden="true" tabindex="-1"></a>needs_build <span class="ot">&lt;-</span> <span class="sc">!</span><span class="fu">file.exists</span>(out_file) <span class="sc">||</span></span>
+<span id="cb22-113"><a href="#cb22-113" aria-hidden="true" tabindex="-1"></a>  <span class="sc">!</span>(<span class="st">&quot;ppda&quot;</span> <span class="sc">%in%</span> <span class="fu">names</span>(<span class="fu">read.csv</span>(out_file, <span class="at">nrows =</span> <span class="dv">1</span>)))</span>
+<span id="cb22-114"><a href="#cb22-114" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-115"><a href="#cb22-115" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> (<span class="sc">!</span>needs_build) {</span>
+<span id="cb22-116"><a href="#cb22-116" aria-hidden="true" tabindex="-1"></a>  team_match_stats <span class="ot">&lt;-</span> <span class="fu">read.csv</span>(out_file)</span>
+<span id="cb22-117"><a href="#cb22-117" aria-hidden="true" tabindex="-1"></a>} <span class="cf">else</span> {</span>
+<span id="cb22-118"><a href="#cb22-118" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-119"><a href="#cb22-119" aria-hidden="true" tabindex="-1"></a>  <span class="co"># 7a. Match information for all six tournaments</span></span>
+<span id="cb22-120"><a href="#cb22-120" aria-hidden="true" tabindex="-1"></a>  all_matches <span class="ot">&lt;-</span> <span class="fu">bind_rows</span>(<span class="fu">lapply</span>(<span class="fu">seq_len</span>(<span class="fu">nrow</span>(intl)), <span class="cf">function</span>(i) {</span>
+<span id="cb22-121"><a href="#cb22-121" aria-hidden="true" tabindex="-1"></a>    m <span class="ot">&lt;-</span> <span class="fu">fromJSON</span>(<span class="fu">paste0</span>(base_url, <span class="st">&quot;matches/&quot;</span>, intl<span class="sc">$</span>competition_id[i], <span class="st">&quot;/&quot;</span>,</span>
+<span id="cb22-122"><a href="#cb22-122" aria-hidden="true" tabindex="-1"></a>                         intl<span class="sc">$</span>season_id[i], <span class="st">&quot;.json&quot;</span>), <span class="at">flatten =</span> <span class="cn">TRUE</span>)</span>
+<span id="cb22-123"><a href="#cb22-123" aria-hidden="true" tabindex="-1"></a>    <span class="fu">data.frame</span>(</span>
+<span id="cb22-124"><a href="#cb22-124" aria-hidden="true" tabindex="-1"></a>      <span class="at">match_id   =</span> m<span class="sc">$</span>match_id,</span>
+<span id="cb22-125"><a href="#cb22-125" aria-hidden="true" tabindex="-1"></a>      <span class="at">tournament =</span> <span class="fu">paste</span>(intl<span class="sc">$</span>competition_name[i], intl<span class="sc">$</span>season_name[i]),</span>
+<span id="cb22-126"><a href="#cb22-126" aria-hidden="true" tabindex="-1"></a>      <span class="at">match_date =</span> m<span class="sc">$</span>match_date,</span>
+<span id="cb22-127"><a href="#cb22-127" aria-hidden="true" tabindex="-1"></a>      <span class="at">stage      =</span> m<span class="sc">$</span>competition_stage.name,</span>
+<span id="cb22-128"><a href="#cb22-128" aria-hidden="true" tabindex="-1"></a>      <span class="at">home_team  =</span> m<span class="sc">$</span>home_team.home_team_name,</span>
+<span id="cb22-129"><a href="#cb22-129" aria-hidden="true" tabindex="-1"></a>      <span class="at">away_team  =</span> m<span class="sc">$</span>away_team.away_team_name,</span>
+<span id="cb22-130"><a href="#cb22-130" aria-hidden="true" tabindex="-1"></a>      <span class="at">home_score =</span> m<span class="sc">$</span>home_score,</span>
+<span id="cb22-131"><a href="#cb22-131" aria-hidden="true" tabindex="-1"></a>      <span class="at">away_score =</span> m<span class="sc">$</span>away_score</span>
+<span id="cb22-132"><a href="#cb22-132" aria-hidden="true" tabindex="-1"></a>    )</span>
+<span id="cb22-133"><a href="#cb22-133" aria-hidden="true" tabindex="-1"></a>  }))</span>
+<span id="cb22-134"><a href="#cb22-134" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-135"><a href="#cb22-135" aria-hidden="true" tabindex="-1"></a>  <span class="co"># 7b. Summarise every match (with a progress message every 25 matches)</span></span>
+<span id="cb22-136"><a href="#cb22-136" aria-hidden="true" tabindex="-1"></a>  stats_list <span class="ot">&lt;-</span> <span class="fu">vector</span>(<span class="st">&quot;list&quot;</span>, <span class="fu">nrow</span>(all_matches))</span>
+<span id="cb22-137"><a href="#cb22-137" aria-hidden="true" tabindex="-1"></a>  <span class="cf">for</span> (i <span class="cf">in</span> <span class="fu">seq_len</span>(<span class="fu">nrow</span>(all_matches))) {</span>
+<span id="cb22-138"><a href="#cb22-138" aria-hidden="true" tabindex="-1"></a>    stats_list[[i]] <span class="ot">&lt;-</span> <span class="fu">tryCatch</span>(</span>
+<span id="cb22-139"><a href="#cb22-139" aria-hidden="true" tabindex="-1"></a>      <span class="fu">summarise_match</span>(all_matches<span class="sc">$</span>match_id[i]),</span>
+<span id="cb22-140"><a href="#cb22-140" aria-hidden="true" tabindex="-1"></a>      <span class="at">error =</span> <span class="cf">function</span>(e) {</span>
+<span id="cb22-141"><a href="#cb22-141" aria-hidden="true" tabindex="-1"></a>        <span class="fu">message</span>(<span class="st">&quot;Failed on match &quot;</span>, all_matches<span class="sc">$</span>match_id[i], <span class="st">&quot;: &quot;</span>, <span class="fu">conditionMessage</span>(e))</span>
+<span id="cb22-142"><a href="#cb22-142" aria-hidden="true" tabindex="-1"></a>        <span class="cn">NULL</span></span>
+<span id="cb22-143"><a href="#cb22-143" aria-hidden="true" tabindex="-1"></a>      }</span>
+<span id="cb22-144"><a href="#cb22-144" aria-hidden="true" tabindex="-1"></a>    )</span>
+<span id="cb22-145"><a href="#cb22-145" aria-hidden="true" tabindex="-1"></a>    <span class="cf">if</span> (i <span class="sc">%%</span> <span class="dv">25</span> <span class="sc">==</span> <span class="dv">0</span>) <span class="fu">message</span>(i, <span class="st">&quot; of &quot;</span>, <span class="fu">nrow</span>(all_matches), <span class="st">&quot; matches done&quot;</span>)</span>
+<span id="cb22-146"><a href="#cb22-146" aria-hidden="true" tabindex="-1"></a>  }</span>
+<span id="cb22-147"><a href="#cb22-147" aria-hidden="true" tabindex="-1"></a>  team_stats <span class="ot">&lt;-</span> <span class="fu">bind_rows</span>(stats_list)</span>
+<span id="cb22-148"><a href="#cb22-148" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-149"><a href="#cb22-149" aria-hidden="true" tabindex="-1"></a>  <span class="co"># 7c. Add the opponent, goals, and result for each team.</span></span>
+<span id="cb22-150"><a href="#cb22-150" aria-hidden="true" tabindex="-1"></a>  <span class="co">#     Score is after extra time; penalty shootouts count as a draw.</span></span>
+<span id="cb22-151"><a href="#cb22-151" aria-hidden="true" tabindex="-1"></a>  team_match_stats <span class="ot">&lt;-</span> team_stats <span class="sc">%&gt;%</span></span>
+<span id="cb22-152"><a href="#cb22-152" aria-hidden="true" tabindex="-1"></a>    <span class="fu">left_join</span>(all_matches, <span class="at">by =</span> <span class="st">&quot;match_id&quot;</span>) <span class="sc">%&gt;%</span></span>
+<span id="cb22-153"><a href="#cb22-153" aria-hidden="true" tabindex="-1"></a>    <span class="fu">mutate</span>(</span>
+<span id="cb22-154"><a href="#cb22-154" aria-hidden="true" tabindex="-1"></a>      <span class="at">is_home       =</span> team <span class="sc">==</span> home_team,</span>
+<span id="cb22-155"><a href="#cb22-155" aria-hidden="true" tabindex="-1"></a>      <span class="at">opponent      =</span> <span class="fu">ifelse</span>(is_home, away_team, home_team),</span>
+<span id="cb22-156"><a href="#cb22-156" aria-hidden="true" tabindex="-1"></a>      <span class="at">goals_for     =</span> <span class="fu">ifelse</span>(is_home, home_score, away_score),</span>
+<span id="cb22-157"><a href="#cb22-157" aria-hidden="true" tabindex="-1"></a>      <span class="at">goals_against =</span> <span class="fu">ifelse</span>(is_home, away_score, home_score),</span>
+<span id="cb22-158"><a href="#cb22-158" aria-hidden="true" tabindex="-1"></a>      <span class="at">result        =</span> <span class="fu">case_when</span>(goals_for <span class="sc">&gt;</span> goals_against <span class="sc">~</span> <span class="st">&quot;Win&quot;</span>,</span>
+<span id="cb22-159"><a href="#cb22-159" aria-hidden="true" tabindex="-1"></a>                                goals_for <span class="sc">==</span> goals_against <span class="sc">~</span> <span class="st">&quot;Draw&quot;</span>,</span>
+<span id="cb22-160"><a href="#cb22-160" aria-hidden="true" tabindex="-1"></a>                                <span class="cn">TRUE</span> <span class="sc">~</span> <span class="st">&quot;Loss&quot;</span>)</span>
+<span id="cb22-161"><a href="#cb22-161" aria-hidden="true" tabindex="-1"></a>    ) <span class="sc">%&gt;%</span></span>
+<span id="cb22-162"><a href="#cb22-162" aria-hidden="true" tabindex="-1"></a>    <span class="fu">select</span>(match_id, tournament, match_date, stage, team, opponent, is_home,</span>
+<span id="cb22-163"><a href="#cb22-163" aria-hidden="true" tabindex="-1"></a>           goals_for, goals_against, result, formation, minutes_played,</span>
+<span id="cb22-164"><a href="#cb22-164" aria-hidden="true" tabindex="-1"></a>           passes, pass_completion, long_ball_pct, crosses, pressures,</span>
+<span id="cb22-165"><a href="#cb22-165" aria-hidden="true" tabindex="-1"></a>           shots, xG, possession_share,</span>
+<span id="cb22-166"><a href="#cb22-166" aria-hidden="true" tabindex="-1"></a>           fwd_dist_per_pass, ppda, pressing_height, crosses_per100_ft,</span>
+<span id="cb22-167"><a href="#cb22-167" aria-hidden="true" tabindex="-1"></a>           npxg_per_shot, aerial_win_pct) <span class="sc">%&gt;%</span></span>
+<span id="cb22-168"><a href="#cb22-168" aria-hidden="true" tabindex="-1"></a>    <span class="fu">arrange</span>(match_date, match_id, team)</span>
+<span id="cb22-169"><a href="#cb22-169" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-170"><a href="#cb22-170" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb22-171"><a href="#cb22-171" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-172"><a href="#cb22-172" aria-hidden="true" tabindex="-1"></a><span class="co"># Formation is stored as a number (e.g. 4231). Turn it into a readable</span></span>
+<span id="cb22-173"><a href="#cb22-173" aria-hidden="true" tabindex="-1"></a><span class="co"># category label (e.g. &quot;4-2-3-1&quot;) so R treats it as a factor, not a number.</span></span>
+<span id="cb22-174"><a href="#cb22-174" aria-hidden="true" tabindex="-1"></a>team_match_stats<span class="sc">$</span>formation <span class="ot">&lt;-</span> <span class="fu">sapply</span>(</span>
+<span id="cb22-175"><a href="#cb22-175" aria-hidden="true" tabindex="-1"></a>  <span class="fu">strsplit</span>(<span class="fu">gsub</span>(<span class="st">&quot;-&quot;</span>, <span class="st">&quot;&quot;</span>, <span class="fu">as.character</span>(team_match_stats<span class="sc">$</span>formation)), <span class="st">&quot;&quot;</span>),</span>
+<span id="cb22-176"><a href="#cb22-176" aria-hidden="true" tabindex="-1"></a>  paste, <span class="at">collapse =</span> <span class="st">&quot;-&quot;</span></span>
+<span id="cb22-177"><a href="#cb22-177" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb22-178"><a href="#cb22-178" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-179"><a href="#cb22-179" aria-hidden="true" tabindex="-1"></a><span class="co"># Save the finished table (only after a fresh build)</span></span>
+<span id="cb22-180"><a href="#cb22-180" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> (needs_build) <span class="fu">write.csv</span>(team_match_stats, out_file, <span class="at">row.names =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb22-181"><a href="#cb22-181" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-182"><a href="#cb22-182" aria-hidden="true" tabindex="-1"></a><span class="co"># 7d. Quick checks</span></span>
+<span id="cb22-183"><a href="#cb22-183" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">&quot;Rows:&quot;</span>, <span class="fu">nrow</span>(team_match_stats), <span class="st">&quot;(should be 2 x number of matches)</span><span class="sc">\n</span><span class="st">&quot;</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
 <div class="cell-output cell-output-stdout">
 <pre><code>Rows: 628 (should be 2 x number of matches)</code></pre>
 </div>
@@ -3168,26 +3300,32 @@ Note
 <div class="kable-table">
 <table class="caption-top table table-sm table-striped small">
 <colgroup>
+<col style="width: 2%">
+<col style="width: 6%">
 <col style="width: 3%">
-<col style="width: 8%">
-<col style="width: 4%">
-<col style="width: 5%">
-<col style="width: 5%">
-<col style="width: 5%">
 <col style="width: 3%">
 <col style="width: 4%">
-<col style="width: 6%">
-<col style="width: 3%">
 <col style="width: 4%">
-<col style="width: 6%">
-<col style="width: 3%">
-<col style="width: 6%">
-<col style="width: 6%">
+<col style="width: 2%">
 <col style="width: 3%">
 <col style="width: 4%">
 <col style="width: 2%">
+<col style="width: 3%">
 <col style="width: 4%">
-<col style="width: 7%">
+<col style="width: 2%">
+<col style="width: 5%">
+<col style="width: 4%">
+<col style="width: 2%">
+<col style="width: 3%">
+<col style="width: 1%">
+<col style="width: 3%">
+<col style="width: 5%">
+<col style="width: 5%">
+<col style="width: 2%">
+<col style="width: 5%">
+<col style="width: 5%">
+<col style="width: 4%">
+<col style="width: 4%">
 </colgroup>
 <thead>
 <tr class="header">
@@ -3211,6 +3349,12 @@ Note
 <th style="text-align: right;">shots</th>
 <th style="text-align: right;">xG</th>
 <th style="text-align: right;">possession_share</th>
+<th style="text-align: right;">fwd_dist_per_pass</th>
+<th style="text-align: right;">ppda</th>
+<th style="text-align: right;">pressing_height</th>
+<th style="text-align: right;">crosses_per100_ft</th>
+<th style="text-align: right;">npxg_per_shot</th>
+<th style="text-align: right;">aerial_win_pct</th>
 </tr>
 </thead>
 <tbody>
@@ -3235,6 +3379,12 @@ Note
 <td style="text-align: right;">14</td>
 <td style="text-align: right;">1.2816009</td>
 <td style="text-align: right;">0.4041667</td>
+<td style="text-align: right;">8.644330</td>
+<td style="text-align: right;">11.47222</td>
+<td style="text-align: right;">64.76190</td>
+<td style="text-align: right;">6.896552</td>
+<td style="text-align: right;">0.0915429</td>
+<td style="text-align: right;">0.7857143</td>
 </tr>
 <tr class="even">
 <td style="text-align: right;">7525</td>
@@ -3257,6 +3407,12 @@ Note
 <td style="text-align: right;">6</td>
 <td style="text-align: right;">0.2488065</td>
 <td style="text-align: right;">0.5958333</td>
+<td style="text-align: right;">5.291958</td>
+<td style="text-align: right;">13.27778</td>
+<td style="text-align: right;">51.54545</td>
+<td style="text-align: right;">5.714286</td>
+<td style="text-align: right;">0.0414677</td>
+<td style="text-align: right;">0.2142857</td>
 </tr>
 <tr class="odd">
 <td style="text-align: right;">7576</td>
@@ -3279,6 +3435,12 @@ Note
 <td style="text-align: right;">10</td>
 <td style="text-align: right;">1.4345958</td>
 <td style="text-align: right;">0.3321918</td>
+<td style="text-align: right;">6.943299</td>
+<td style="text-align: right;">23.13636</td>
+<td style="text-align: right;">48.39700</td>
+<td style="text-align: right;">9.195402</td>
+<td style="text-align: right;">0.0723440</td>
+<td style="text-align: right;">0.6153846</td>
 </tr>
 <tr class="even">
 <td style="text-align: right;">7576</td>
@@ -3301,6 +3463,12 @@ Note
 <td style="text-align: right;">12</td>
 <td style="text-align: right;">1.6609467</td>
 <td style="text-align: right;">0.6678082</td>
+<td style="text-align: right;">2.928205</td>
+<td style="text-align: right;">14.72222</td>
+<td style="text-align: right;">57.49767</td>
+<td style="text-align: right;">5.851064</td>
+<td style="text-align: right;">0.1384122</td>
+<td style="text-align: right;">0.3846154</td>
 </tr>
 <tr class="odd">
 <td style="text-align: right;">7577</td>
@@ -3323,6 +3491,12 @@ Note
 <td style="text-align: right;">8</td>
 <td style="text-align: right;">0.6975559</td>
 <td style="text-align: right;">0.3517787</td>
+<td style="text-align: right;">14.528090</td>
+<td style="text-align: right;">12.93103</td>
+<td style="text-align: right;">50.30769</td>
+<td style="text-align: right;">12.500000</td>
+<td style="text-align: right;">0.0871945</td>
+<td style="text-align: right;">0.4285714</td>
 </tr>
 <tr class="even">
 <td style="text-align: right;">7577</td>
@@ -3345,6 +3519,12 @@ Note
 <td style="text-align: right;">14</td>
 <td style="text-align: right;">1.0591950</td>
 <td style="text-align: right;">0.6482213</td>
+<td style="text-align: right;">6.654471</td>
+<td style="text-align: right;">6.21875</td>
+<td style="text-align: right;">61.34228</td>
+<td style="text-align: right;">14.444444</td>
+<td style="text-align: right;">0.0756568</td>
+<td style="text-align: right;">0.5714286</td>
 </tr>
 </tbody>
 </table>
@@ -3367,6 +3547,7 @@ Draw Loss  Win
  172  228  228 </code></pre>
 </div>
 </div>
+</section>
 </section>
 <section id="takeaways" class="level2">
 <h2 class="anchored" data-anchor-id="takeaways">Takeaways</h2>

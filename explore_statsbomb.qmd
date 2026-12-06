@@ -169,8 +169,23 @@ Now we compute the same tactics stats for every match, giving one row per team p
 - **Scores** are after extra time. Matches decided by a **penalty shootout count as a draw**.
 - `minutes_played` is about 90 for normal matches and about 120 with extra time, so counts like passes and pressures can later be scaled per 90 minutes.
 
+### Predictors coaches can control
+
+On top of the Step 5 stats, we add the predictors described in our report. StatsBomb's pitch is 120 x 80 units (roughly yards), and every event is recorded from the acting team's point of view (x = 0 is its own goal, x = 120 the opponent's).
+
+| Column | Predictor | How it is computed |
+|----|----|----|
+| `possession_share` | Possession share | Team passes / total passes in the match |
+| `long_ball_pct` | Directness | Share of passes longer than 30 units |
+| `fwd_dist_per_pass` | Directness | Average forward distance per pass (end x minus start x) |
+| `ppda` | Pressing intensity | Opponent passes in its own 60% of the pitch / our tackles, interceptions, fouls and challenges in that zone. Lower = more pressing |
+| `pressing_height` | Pressing height | Average distance from own goal of the team's pressure events |
+| `crosses_per100_ft` | Crossing reliance | Crosses per 100 passes in the final third (x of 80 or more) |
+| `npxg_per_shot` | Chance quality | Non-penalty xG per non-penalty shot (`NA` if the team had no shots) |
+| `aerial_win_pct` | Aerial strength | Aerial duels won / all aerial duels |
+
 ::: callout-note
-The first run downloads the event file for every match (about 1 GB), which takes roughly 10-20 minutes. The finished table is saved to `team_match_stats.csv`, and later renders simply read that file.
+The first run downloads the event file for every match (about 1 GB), which takes roughly 4-10 minutes. The finished table is saved to `team_match_stats.csv`, and later renders simply read that file.
 :::
 
 ```{r all-matches}
@@ -182,20 +197,39 @@ col_or_na <- function(df, name) {
   if (name %in% names(df)) df[[name]] else rep(NA, nrow(df))
 }
 
-# Summarise one match's events into one row per team (same stats as Step 5)
+# Helper: pull the x coordinate out of a StatsBomb location list column.
+# StatsBomb's pitch is 120 x 80 units (about yards). Every event is recorded from
+# the acting team's point of view: x = 0 is its own goal, x = 120 is the opponent's goal.
+get_x <- function(loc) {
+  if (is.null(loc)) return(rep(NA_real_, 0))
+  vapply(loc, function(p) if (length(p) >= 1) as.numeric(p[1]) else NA_real_, numeric(1))
+}
+
+# Summarise one match's events into one row per team
 summarise_match <- function(match_id) {
-  ev <- fromJSON(paste0(base_url, "events/", match_id, ".json"), flatten = TRUE)
+  raw <- fromJSON(paste0(base_url, "events/", match_id, ".json"), flatten = TRUE)
+
+  # Aerial duels won are flagged on passes, clearances, shots and miscontrols
+  won_cols   <- grep("aerial_won$", names(raw), value = TRUE)
+  aerial_won <- if (length(won_cols) > 0) {
+    rowSums(sapply(won_cols, function(n) raw[[n]] %in% TRUE)) > 0
+  } else rep(FALSE, nrow(raw))
 
   ev <- data.frame(
-    team         = ev$team.name,
-    type         = ev$type.name,
-    period       = ev$period,
-    minute       = ev$minute,
-    pass_length  = col_or_na(ev, "pass.length"),
-    pass_outcome = col_or_na(ev, "pass.outcome.name"),
-    pass_cross   = col_or_na(ev, "pass.cross"),
-    xg           = col_or_na(ev, "shot.statsbomb_xg"),
-    formation    = col_or_na(ev, "tactics.formation")
+    team         = raw$team.name,
+    type         = raw$type.name,
+    period       = raw$period,
+    minute       = raw$minute,
+    x            = get_x(raw$location),
+    end_x        = get_x(col_or_na(raw, "pass.end_location")),
+    pass_length  = col_or_na(raw, "pass.length"),
+    pass_outcome = col_or_na(raw, "pass.outcome.name"),
+    pass_cross   = col_or_na(raw, "pass.cross"),
+    duel_type    = col_or_na(raw, "duel.type.name"),
+    shot_type    = col_or_na(raw, "shot.type.name"),
+    xg           = col_or_na(raw, "shot.statsbomb_xg"),
+    aerial_won   = aerial_won,
+    formation    = col_or_na(raw, "tactics.formation")
   )
 
   # Starting formation for each team
@@ -203,10 +237,19 @@ summarise_match <- function(match_id) {
     filter(type == "Starting XI") %>%
     select(team, formation)
 
-  ev %>%
-    filter(period < 5) %>%                       # leave out penalty shootouts
+  ev <- ev %>% filter(period < 5)                # leave out penalty shootouts
+  teams <- unique(ev$team)
+
+  # Defensive actions used for PPDA: tackles, interceptions, fouls, and
+  # challenges (a "Dribbled Past" event is a challenge the defender lost)
+  ev <- ev %>%
+    mutate(def_action = (type == "Duel" & duel_type %in% "Tackle") |
+                        type %in% c("Interception", "Foul Committed", "Dribbled Past"))
+
+  team_rows <- ev %>%
     group_by(team) %>%
     summarise(
+      # --- original Step 5 stats (kept as they were) ---
       passes          = sum(type == "Pass"),
       pass_completion = mean(is.na(pass_outcome[type == "Pass"])),
       long_ball_pct   = mean(pass_length[type == "Pass"] > 30, na.rm = TRUE),
@@ -214,15 +257,53 @@ summarise_match <- function(match_id) {
       pressures       = sum(type == "Pressure"),
       shots           = sum(type == "Shot"),
       xG              = sum(xg, na.rm = TRUE),
+
+      # --- new predictors ---
+      # Directness: average forward distance per pass (end x minus start x)
+      fwd_dist_per_pass = mean(end_x[type == "Pass"] - x[type == "Pass"], na.rm = TRUE),
+      # Pressing height: average distance from own goal of the team's pressures
+      pressing_height   = mean(x[type == "Pressure"], na.rm = TRUE),
+      # Crossing reliance: crosses per 100 passes in the final third (x >= 80)
+      final_third_passes = sum(type == "Pass" & x >= 80, na.rm = TRUE),
+      crosses_per100_ft  = 100 * sum(pass_cross %in% TRUE & x >= 80, na.rm = TRUE) /
+                           final_third_passes,
+      # Chance quality: non-penalty xG per non-penalty shot
+      np_shots          = sum(type == "Shot" & !(shot_type %in% "Penalty")),
+      npxg_per_shot     = ifelse(np_shots > 0,
+                                 sum(xg[type == "Shot" & !(shot_type %in% "Penalty")],
+                                     na.rm = TRUE) / np_shots,
+                                 NA),
+      # Aerial strength: share of aerial duels won
+      aerials_won       = sum(aerial_won),
+      aerials_lost      = sum(type == "Duel" & duel_type %in% "Aerial Lost"),
+      aerial_win_pct    = aerials_won / (aerials_won + aerials_lost),
       .groups = "drop"
     ) %>%
-    mutate(possession_share = passes / sum(passes),
-           minutes_played   = max(ev$minute[ev$period < 5]) + 1,  # 90+ or 120+ with extra time
+    select(-final_third_passes, -np_shots, -aerials_won, -aerials_lost)
+
+  # Pressing intensity (PPDA), which needs both teams' events:
+  #   opponent passes in its own 60% of the pitch (opponent x < 72)
+  #   divided by our defensive actions in that same zone (our x >= 48).
+  #   Lower PPDA = more pressing.
+  ppda <- sapply(team_rows$team, function(tm) {
+    opp_passes  <- sum(ev$team != tm & ev$type == "Pass" & ev$x < 72, na.rm = TRUE)
+    our_actions <- sum(ev$team == tm & ev$def_action & ev$x >= 48, na.rm = TRUE)
+    if (our_actions > 0) opp_passes / our_actions else NA
+  })
+
+  team_rows %>%
+    mutate(ppda             = ppda,
+           possession_share = passes / sum(passes),
+           minutes_played   = max(ev$minute) + 1,   # 90+ or 120+ with extra time
            match_id         = match_id) %>%
     left_join(formations, by = "team")
 }
 
-if (file.exists(out_file)) {
+# Rebuild if the file is missing or was made before the new predictors were added
+needs_build <- !file.exists(out_file) ||
+  !("ppda" %in% names(read.csv(out_file, nrows = 1)))
+
+if (!needs_build) {
   team_match_stats <- read.csv(out_file)
 } else {
 
@@ -272,10 +353,11 @@ if (file.exists(out_file)) {
     select(match_id, tournament, match_date, stage, team, opponent, is_home,
            goals_for, goals_against, result, formation, minutes_played,
            passes, pass_completion, long_ball_pct, crosses, pressures,
-           shots, xG, possession_share) %>%
+           shots, xG, possession_share,
+           fwd_dist_per_pass, ppda, pressing_height, crosses_per100_ft,
+           npxg_per_shot, aerial_win_pct) %>%
     arrange(match_date, match_id, team)
 
-  write.csv(team_match_stats, out_file, row.names = FALSE)
 }
 
 # Formation is stored as a number (e.g. 4231). Turn it into a readable
@@ -284,6 +366,9 @@ team_match_stats$formation <- sapply(
   strsplit(gsub("-", "", as.character(team_match_stats$formation)), ""),
   paste, collapse = "-"
 )
+
+# Save the finished table (only after a fresh build)
+if (needs_build) write.csv(team_match_stats, out_file, row.names = FALSE)
 
 # 7d. Quick checks
 cat("Rows:", nrow(team_match_stats), "(should be 2 x number of matches)\n")

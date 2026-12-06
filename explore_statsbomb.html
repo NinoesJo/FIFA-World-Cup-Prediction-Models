@@ -2226,6 +2226,7 @@ vertical-align: -.125em;
   <ul class="collapse">
   <li><a href="#predictors-coaches-can-control" id="toc-predictors-coaches-can-control" class="nav-link" data-scroll-target="#predictors-coaches-can-control">Predictors coaches can control</a></li>
   </ul></li>
+  <li><a href="#step-8-add-official-fifa-rankings" id="toc-step-8-add-official-fifa-rankings" class="nav-link" data-scroll-target="#step-8-add-official-fifa-rankings">Step 8: Add official FIFA rankings</a></li>
   <li><a href="#takeaways" id="toc-takeaways" class="nav-link" data-scroll-target="#takeaways">Takeaways</a></li>
   </ul>
 </nav>
@@ -3549,12 +3550,209 @@ Draw Loss  Win
 </div>
 </section>
 </section>
+<section id="step-8-add-official-fifa-rankings" class="level2">
+<h2 class="anchored" data-anchor-id="step-8-add-official-fifa-rankings">Step 8: Add official FIFA rankings</h2>
+<p>StatsBomb describes how teams played, but not how strong they are. To separate the effect of tactics from team quality, we add each team’s official FIFA ranking as a control variable.</p>
+<ul>
+<li><strong>Source:</strong> <a href="https://www.kaggle.com/datasets/cashncarry/fifaworldranking">FIFA World Ranking 1992-2024</a> on Kaggle (public domain). Download <code>fifa_ranking-2024-06-20.csv</code> and save it in the same folder as this .qmd file.</li>
+<li><strong>Which ranking:</strong> every match in a tournament uses the last ranking published <strong>before that tournament started</strong>, so no tournament result leaks into it.</li>
+<li><strong>Rank, not points:</strong> FIFA changed its points formula in August 2018, so points from the 2018 World Cup are not comparable with later tournaments. Rank is.</li>
+<li><strong>New columns:</strong> <code>rank_date</code>, <code>team_rank</code>, <code>opponent_rank</code>, and <code>rank_diff = opponent_rank - team_rank</code>. A positive <code>rank_diff</code> means the team is ranked higher than its opponent.</li>
+</ul>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb31"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb31-1"><a href="#cb31-1" aria-hidden="true" tabindex="-1"></a>fifa <span class="ot">&lt;-</span> <span class="fu">read.csv</span>(<span class="st">&quot;fifa_ranking-2024-06-20.csv&quot;</span>, <span class="at">fileEncoding =</span> <span class="st">&quot;UTF-8&quot;</span>)</span>
+<span id="cb31-2"><a href="#cb31-2" aria-hidden="true" tabindex="-1"></a>fifa<span class="sc">$</span>rank_date <span class="ot">&lt;-</span> <span class="fu">as.Date</span>(fifa<span class="sc">$</span>rank_date)</span>
+<span id="cb31-3"><a href="#cb31-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb31-4"><a href="#cb31-4" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">&quot;FIFA rankings from&quot;</span>, <span class="fu">format</span>(<span class="fu">min</span>(fifa<span class="sc">$</span>rank_date)), <span class="st">&quot;to&quot;</span>, <span class="fu">format</span>(<span class="fu">max</span>(fifa<span class="sc">$</span>rank_date)),</span>
+<span id="cb31-5"><a href="#cb31-5" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;|&quot;</span>, <span class="fu">n_distinct</span>(fifa<span class="sc">$</span>rank_date), <span class="st">&quot;ranking dates</span><span class="sc">\n</span><span class="st">&quot;</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>FIFA rankings from 1992-12-31 to 2024-06-20 | 333 ranking dates</code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb33"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb33-1"><a href="#cb33-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 8a. Six countries are spelled differently by StatsBomb and FIFA</span></span>
+<span id="cb33-2"><a href="#cb33-2" aria-hidden="true" tabindex="-1"></a>name_map <span class="ot">&lt;-</span> <span class="fu">c</span>(<span class="st">&quot;Cape Verde Islands&quot;</span> <span class="ot">=</span> <span class="st">&quot;Cabo Verde&quot;</span>,</span>
+<span id="cb33-3"><a href="#cb33-3" aria-hidden="true" tabindex="-1"></a>              <span class="st">&quot;Czech Republic&quot;</span>     <span class="ot">=</span> <span class="st">&quot;Czechia&quot;</span>,</span>
+<span id="cb33-4"><a href="#cb33-4" aria-hidden="true" tabindex="-1"></a>              <span class="st">&quot;Gambia&quot;</span>             <span class="ot">=</span> <span class="st">&quot;The Gambia&quot;</span>,</span>
+<span id="cb33-5"><a href="#cb33-5" aria-hidden="true" tabindex="-1"></a>              <span class="st">&quot;Iran&quot;</span>               <span class="ot">=</span> <span class="st">&quot;IR Iran&quot;</span>,</span>
+<span id="cb33-6"><a href="#cb33-6" aria-hidden="true" tabindex="-1"></a>              <span class="st">&quot;South Korea&quot;</span>        <span class="ot">=</span> <span class="st">&quot;Korea Republic&quot;</span>,</span>
+<span id="cb33-7"><a href="#cb33-7" aria-hidden="true" tabindex="-1"></a>              <span class="st">&quot;United States&quot;</span>      <span class="ot">=</span> <span class="st">&quot;USA&quot;</span>)</span>
+<span id="cb33-8"><a href="#cb33-8" aria-hidden="true" tabindex="-1"></a>to_fifa_name <span class="ot">&lt;-</span> <span class="cf">function</span>(x) <span class="fu">ifelse</span>(x <span class="sc">%in%</span> <span class="fu">names</span>(name_map), name_map[x], x)</span>
+<span id="cb33-9"><a href="#cb33-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb33-10"><a href="#cb33-10" aria-hidden="true" tabindex="-1"></a><span class="co"># 8b. For each tournament, use the last FIFA ranking published BEFORE it started.</span></span>
+<span id="cb33-11"><a href="#cb33-11" aria-hidden="true" tabindex="-1"></a><span class="co">#     Every match in a tournament uses the same ranking, so no result from the</span></span>
+<span id="cb33-12"><a href="#cb33-12" aria-hidden="true" tabindex="-1"></a><span class="co">#     tournament itself leaks into the ranking.</span></span>
+<span id="cb33-13"><a href="#cb33-13" aria-hidden="true" tabindex="-1"></a>tournament_rank_dates <span class="ot">&lt;-</span> team_match_stats <span class="sc">%&gt;%</span></span>
+<span id="cb33-14"><a href="#cb33-14" aria-hidden="true" tabindex="-1"></a>  <span class="fu">group_by</span>(tournament) <span class="sc">%&gt;%</span></span>
+<span id="cb33-15"><a href="#cb33-15" aria-hidden="true" tabindex="-1"></a>  <span class="fu">summarise</span>(<span class="at">start_date =</span> <span class="fu">min</span>(<span class="fu">as.Date</span>(match_date)), <span class="at">.groups =</span> <span class="st">&quot;drop&quot;</span>) <span class="sc">%&gt;%</span></span>
+<span id="cb33-16"><a href="#cb33-16" aria-hidden="true" tabindex="-1"></a>  <span class="fu">mutate</span>(<span class="at">rank_date =</span> <span class="fu">as.Date</span>(<span class="fu">sapply</span>(start_date,</span>
+<span id="cb33-17"><a href="#cb33-17" aria-hidden="true" tabindex="-1"></a>                                    <span class="cf">function</span>(s) <span class="fu">max</span>(fifa<span class="sc">$</span>rank_date[fifa<span class="sc">$</span>rank_date <span class="sc">&lt;</span> s]))))</span>
+<span id="cb33-18"><a href="#cb33-18" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb33-19"><a href="#cb33-19" aria-hidden="true" tabindex="-1"></a>tournament_rank_dates</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div class="kable-table">
+<table class="caption-top table table-sm table-striped small">
+<thead>
+<tr class="header">
+<th style="text-align: left;">tournament</th>
+<th style="text-align: left;">start_date</th>
+<th style="text-align: left;">rank_date</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">African Cup of Nations 2023</td>
+<td style="text-align: left;">2024-01-13</td>
+<td style="text-align: left;">2023-12-21</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">Copa America 2024</td>
+<td style="text-align: left;">2024-06-21</td>
+<td style="text-align: left;">2024-06-20</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">FIFA World Cup 2018</td>
+<td style="text-align: left;">2018-06-14</td>
+<td style="text-align: left;">2018-06-07</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">FIFA World Cup 2022</td>
+<td style="text-align: left;">2022-11-20</td>
+<td style="text-align: left;">2022-10-06</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">UEFA Euro 2020</td>
+<td style="text-align: left;">2021-06-11</td>
+<td style="text-align: left;">2021-05-27</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">UEFA Euro 2024</td>
+<td style="text-align: left;">2024-06-14</td>
+<td style="text-align: left;">2024-04-04</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb34"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb34-1"><a href="#cb34-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 8c. Join the team&#39;s and the opponent&#39;s rank</span></span>
+<span id="cb34-2"><a href="#cb34-2" aria-hidden="true" tabindex="-1"></a>fifa_small <span class="ot">&lt;-</span> fifa <span class="sc">%&gt;%</span> <span class="fu">select</span>(country_full, rank_date, rank)</span>
+<span id="cb34-3"><a href="#cb34-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb34-4"><a href="#cb34-4" aria-hidden="true" tabindex="-1"></a>team_match_ranked <span class="ot">&lt;-</span> team_match_stats <span class="sc">%&gt;%</span></span>
+<span id="cb34-5"><a href="#cb34-5" aria-hidden="true" tabindex="-1"></a>  <span class="fu">left_join</span>(tournament_rank_dates <span class="sc">%&gt;%</span> <span class="fu">select</span>(tournament, rank_date), <span class="at">by =</span> <span class="st">&quot;tournament&quot;</span>) <span class="sc">%&gt;%</span></span>
+<span id="cb34-6"><a href="#cb34-6" aria-hidden="true" tabindex="-1"></a>  <span class="fu">mutate</span>(<span class="at">team_fifa =</span> <span class="fu">to_fifa_name</span>(team),</span>
+<span id="cb34-7"><a href="#cb34-7" aria-hidden="true" tabindex="-1"></a>         <span class="at">opponent_fifa =</span> <span class="fu">to_fifa_name</span>(opponent)) <span class="sc">%&gt;%</span></span>
+<span id="cb34-8"><a href="#cb34-8" aria-hidden="true" tabindex="-1"></a>  <span class="fu">left_join</span>(fifa_small <span class="sc">%&gt;%</span> <span class="fu">rename</span>(<span class="at">team_rank =</span> rank),</span>
+<span id="cb34-9"><a href="#cb34-9" aria-hidden="true" tabindex="-1"></a>            <span class="at">by =</span> <span class="fu">c</span>(<span class="st">&quot;team_fifa&quot;</span> <span class="ot">=</span> <span class="st">&quot;country_full&quot;</span>, <span class="st">&quot;rank_date&quot;</span>)) <span class="sc">%&gt;%</span></span>
+<span id="cb34-10"><a href="#cb34-10" aria-hidden="true" tabindex="-1"></a>  <span class="fu">left_join</span>(fifa_small <span class="sc">%&gt;%</span> <span class="fu">rename</span>(<span class="at">opponent_rank =</span> rank),</span>
+<span id="cb34-11"><a href="#cb34-11" aria-hidden="true" tabindex="-1"></a>            <span class="at">by =</span> <span class="fu">c</span>(<span class="st">&quot;opponent_fifa&quot;</span> <span class="ot">=</span> <span class="st">&quot;country_full&quot;</span>, <span class="st">&quot;rank_date&quot;</span>)) <span class="sc">%&gt;%</span></span>
+<span id="cb34-12"><a href="#cb34-12" aria-hidden="true" tabindex="-1"></a>  <span class="co"># Positive rank_diff = the team is ranked higher (better) than its opponent</span></span>
+<span id="cb34-13"><a href="#cb34-13" aria-hidden="true" tabindex="-1"></a>  <span class="fu">mutate</span>(<span class="at">rank_diff =</span> opponent_rank <span class="sc">-</span> team_rank) <span class="sc">%&gt;%</span></span>
+<span id="cb34-14"><a href="#cb34-14" aria-hidden="true" tabindex="-1"></a>  <span class="fu">select</span>(<span class="sc">-</span>team_fifa, <span class="sc">-</span>opponent_fifa)</span>
+<span id="cb34-15"><a href="#cb34-15" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb34-16"><a href="#cb34-16" aria-hidden="true" tabindex="-1"></a><span class="co"># 8d. Checks: every row should have both ranks</span></span>
+<span id="cb34-17"><a href="#cb34-17" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">&quot;Rows:&quot;</span>, <span class="fu">nrow</span>(team_match_ranked),</span>
+<span id="cb34-18"><a href="#cb34-18" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;| missing team_rank:&quot;</span>, <span class="fu">sum</span>(<span class="fu">is.na</span>(team_match_ranked<span class="sc">$</span>team_rank)),</span>
+<span id="cb34-19"><a href="#cb34-19" aria-hidden="true" tabindex="-1"></a>    <span class="st">&quot;| missing opponent_rank:&quot;</span>, <span class="fu">sum</span>(<span class="fu">is.na</span>(team_match_ranked<span class="sc">$</span>opponent_rank)), <span class="st">&quot;</span><span class="sc">\n</span><span class="st">&quot;</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Rows: 628 | missing team_rank: 0 | missing opponent_rank: 0 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb36"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb36-1"><a href="#cb36-1" aria-hidden="true" tabindex="-1"></a><span class="fu">stopifnot</span>(<span class="sc">!</span><span class="fu">anyNA</span>(team_match_ranked<span class="sc">$</span>team_rank), <span class="sc">!</span><span class="fu">anyNA</span>(team_match_ranked<span class="sc">$</span>opponent_rank))</span>
+<span id="cb36-2"><a href="#cb36-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb36-3"><a href="#cb36-3" aria-hidden="true" tabindex="-1"></a><span class="co"># Spot check: the final of each tournament</span></span>
+<span id="cb36-4"><a href="#cb36-4" aria-hidden="true" tabindex="-1"></a>team_match_ranked <span class="sc">%&gt;%</span></span>
+<span id="cb36-5"><a href="#cb36-5" aria-hidden="true" tabindex="-1"></a>  <span class="fu">filter</span>(stage <span class="sc">==</span> <span class="st">&quot;Final&quot;</span>, rank_diff <span class="sc">&gt;=</span> <span class="dv">0</span>) <span class="sc">%&gt;%</span></span>
+<span id="cb36-6"><a href="#cb36-6" aria-hidden="true" tabindex="-1"></a>  <span class="fu">select</span>(tournament, team, team_rank, opponent, opponent_rank, rank_diff, result)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div class="kable-table">
+<table class="caption-top table table-sm table-striped small">
+<colgroup>
+<col style="width: 30%">
+<col style="width: 10%">
+<col style="width: 10%">
+<col style="width: 15%">
+<col style="width: 15%">
+<col style="width: 10%">
+<col style="width: 7%">
+</colgroup>
+<thead>
+<tr class="header">
+<th style="text-align: left;">tournament</th>
+<th style="text-align: left;">team</th>
+<th style="text-align: right;">team_rank</th>
+<th style="text-align: left;">opponent</th>
+<th style="text-align: right;">opponent_rank</th>
+<th style="text-align: right;">rank_diff</th>
+<th style="text-align: left;">result</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td style="text-align: left;">FIFA World Cup 2018</td>
+<td style="text-align: left;">France</td>
+<td style="text-align: right;">7</td>
+<td style="text-align: left;">Croatia</td>
+<td style="text-align: right;">20</td>
+<td style="text-align: right;">13</td>
+<td style="text-align: left;">Win</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">UEFA Euro 2020</td>
+<td style="text-align: left;">England</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: left;">Italy</td>
+<td style="text-align: right;">7</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: left;">Draw</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">FIFA World Cup 2022</td>
+<td style="text-align: left;">Argentina</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: left;">France</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: left;">Draw</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">African Cup of Nations 2023</td>
+<td style="text-align: left;">Nigeria</td>
+<td style="text-align: right;">42</td>
+<td style="text-align: left;">Côte d’Ivoire</td>
+<td style="text-align: right;">49</td>
+<td style="text-align: right;">7</td>
+<td style="text-align: left;">Loss</td>
+</tr>
+<tr class="odd">
+<td style="text-align: left;">UEFA Euro 2024</td>
+<td style="text-align: left;">England</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: left;">Spain</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: left;">Loss</td>
+</tr>
+<tr class="even">
+<td style="text-align: left;">Copa America 2024</td>
+<td style="text-align: left;">Argentina</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: left;">Colombia</td>
+<td style="text-align: right;">12</td>
+<td style="text-align: right;">11</td>
+<td style="text-align: left;">Win</td>
+</tr>
+</tbody>
+</table>
+</div>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb37"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb37-1"><a href="#cb37-1" aria-hidden="true" tabindex="-1"></a><span class="co"># 8e. Save the table with rankings added</span></span>
+<span id="cb37-2"><a href="#cb37-2" aria-hidden="true" tabindex="-1"></a><span class="fu">write.csv</span>(team_match_ranked, <span class="st">&quot;team_match_stats_ranked.csv&quot;</span>, <span class="at">row.names =</span> <span class="cn">FALSE</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+</section>
 <section id="takeaways" class="level2">
 <h2 class="anchored" data-anchor-id="takeaways">Takeaways</h2>
 <ul>
 <li>StatsBomb gives us 314 men’s international tournament matches from 2018 to 2024.</li>
 <li>Every match has detailed events, so we can measure tactics such as possession, passing style, pressing, crossing, and shot quality.</li>
 <li>Step 7 builds the full dataset: one row per team per match, saved as <code>team_match_stats.csv</code>.</li>
+<li>Step 8 adds each team’s and opponent’s FIFA rank, saved as <code>team_match_stats_ranked.csv</code>.</li>
 </ul>
 </section>
 

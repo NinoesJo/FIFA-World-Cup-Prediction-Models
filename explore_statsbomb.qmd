@@ -378,8 +378,75 @@ table(team_match_stats$tournament)
 table(team_match_stats$result)
 ```
 
+## Step 8: Add official FIFA rankings
+
+StatsBomb describes how teams played, but not how strong they are. To separate the effect of tactics from team quality, we add each team's official FIFA ranking as a control variable.
+
+- **Source:** [FIFA World Ranking 1992-2024](https://www.kaggle.com/datasets/cashncarry/fifaworldranking) on Kaggle (public domain). Download `fifa_ranking-2024-06-20.csv` and save it in the same folder as this .qmd file.
+- **Which ranking:** every match in a tournament uses the last ranking published **before that tournament started**, so no tournament result leaks into it.
+- **Rank, not points:** FIFA changed its points formula in August 2018, so points from the 2018 World Cup are not comparable with later tournaments. Rank is.
+- **New columns:** `rank_date`, `team_rank`, `opponent_rank`, and `rank_diff = opponent_rank - team_rank`. A positive `rank_diff` means the team is ranked higher than its opponent.
+
+```{r fifa-ranking}
+fifa <- read.csv("fifa_ranking-2024-06-20.csv", fileEncoding = "UTF-8")
+fifa$rank_date <- as.Date(fifa$rank_date)
+
+cat("FIFA rankings from", format(min(fifa$rank_date)), "to", format(max(fifa$rank_date)),
+    "|", n_distinct(fifa$rank_date), "ranking dates\n")
+
+# 8a. Six countries are spelled differently by StatsBomb and FIFA
+name_map <- c("Cape Verde Islands" = "Cabo Verde",
+              "Czech Republic"     = "Czechia",
+              "Gambia"             = "The Gambia",
+              "Iran"               = "IR Iran",
+              "South Korea"        = "Korea Republic",
+              "United States"      = "USA")
+to_fifa_name <- function(x) ifelse(x %in% names(name_map), name_map[x], x)
+
+# 8b. For each tournament, use the last FIFA ranking published BEFORE it started.
+#     Every match in a tournament uses the same ranking, so no result from the
+#     tournament itself leaks into the ranking.
+tournament_rank_dates <- team_match_stats %>%
+  group_by(tournament) %>%
+  summarise(start_date = min(as.Date(match_date)), .groups = "drop") %>%
+  mutate(rank_date = as.Date(sapply(start_date,
+                                    function(s) max(fifa$rank_date[fifa$rank_date < s]))))
+
+tournament_rank_dates
+
+# 8c. Join the team's and the opponent's rank
+fifa_small <- fifa %>% select(country_full, rank_date, rank)
+
+team_match_ranked <- team_match_stats %>%
+  left_join(tournament_rank_dates %>% select(tournament, rank_date), by = "tournament") %>%
+  mutate(team_fifa = to_fifa_name(team),
+         opponent_fifa = to_fifa_name(opponent)) %>%
+  left_join(fifa_small %>% rename(team_rank = rank),
+            by = c("team_fifa" = "country_full", "rank_date")) %>%
+  left_join(fifa_small %>% rename(opponent_rank = rank),
+            by = c("opponent_fifa" = "country_full", "rank_date")) %>%
+  # Positive rank_diff = the team is ranked higher (better) than its opponent
+  mutate(rank_diff = opponent_rank - team_rank) %>%
+  select(-team_fifa, -opponent_fifa)
+
+# 8d. Checks: every row should have both ranks
+cat("Rows:", nrow(team_match_ranked),
+    "| missing team_rank:", sum(is.na(team_match_ranked$team_rank)),
+    "| missing opponent_rank:", sum(is.na(team_match_ranked$opponent_rank)), "\n")
+stopifnot(!anyNA(team_match_ranked$team_rank), !anyNA(team_match_ranked$opponent_rank))
+
+# Spot check: the final of each tournament
+team_match_ranked %>%
+  filter(stage == "Final", rank_diff >= 0) %>%
+  select(tournament, team, team_rank, opponent, opponent_rank, rank_diff, result)
+
+# 8e. Save the table with rankings added
+write.csv(team_match_ranked, "team_match_stats_ranked.csv", row.names = FALSE)
+```
+
 ## Takeaways
 
 - StatsBomb gives us 314 men's international tournament matches from 2018 to 2024.
 - Every match has detailed events, so we can measure tactics such as possession, passing style, pressing, crossing, and shot quality.
 - Step 7 builds the full dataset: one row per team per match, saved as `team_match_stats.csv`.
+- Step 8 adds each team's and opponent's FIFA rank, saved as `team_match_stats_ranked.csv`.

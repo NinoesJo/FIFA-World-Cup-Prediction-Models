@@ -1,0 +1,179 @@
+---
+title: "Exploring StatsBomb Open Data"
+subtitle: "STA 325 Final Project: International Soccer Tactics"
+format:
+  html:
+    toc: true
+    embed-resources: true
+    df-print: kable
+execute:
+  warning: false
+  message: false
+---
+
+## Purpose
+
+This document looks at what the free StatsBomb data contains before we build
+features for modeling. StatsBomb records every on-ball event in a match
+(passes, carries, pressures, shots, and so on), which lets us measure how
+teams play, not just how strong they are.
+
+**Data source:** [StatsBomb Open Data](https://github.com/statsbomb/open-data).
+Data provided by StatsBomb.
+
+**Packages needed:** `jsonlite` and `dplyr`. Install them once with
+`install.packages(c("jsonlite", "dplyr"))`.
+
+```{r setup}
+library(jsonlite)
+library(dplyr)
+
+# All StatsBomb files are JSON files on GitHub. We read them straight from the web.
+base_url <- "https://raw.githubusercontent.com/statsbomb/open-data/master/data/"
+```
+
+## Step 1: Which competitions are available?
+
+```{r competitions}
+competitions <- fromJSON(paste0(base_url, "competitions.json"))
+
+cat("Number of competition-seasons:", nrow(competitions), "\n")
+names(competitions)
+```
+
+We focus on men's international tournaments from 2018 onward.
+
+```{r intl}
+intl <- competitions %>%
+  filter(competition_international == TRUE,
+         competition_gender == "male",
+         season_name >= "2018") %>%
+  select(competition_id, season_id, competition_name, season_name)
+
+intl
+```
+
+## Step 2: Matches for one tournament (2022 World Cup)
+
+```{r matches}
+wc22 <- intl %>% filter(competition_name == "FIFA World Cup", season_name == "2022")
+
+matches <- fromJSON(paste0(base_url, "matches/", wc22$competition_id, "/",
+                           wc22$season_id, ".json"), flatten = TRUE)
+
+cat("2022 World Cup matches:", nrow(matches), "\n")
+names(matches)
+```
+
+A cleaner view of the first 10 matches:
+
+```{r match-table}
+match_table <- matches %>%
+  select(match_id, match_date,
+         home = home_team.home_team_name, away = away_team.away_team_name,
+         home_score, away_score, stage = competition_stage.name) %>%
+  arrange(match_date)
+
+head(match_table, 10)
+```
+
+## Step 3: Events for one match (the 2022 final)
+
+Each match has thousands of events. Here we load the 2022 final,
+Argentina vs. France.
+
+```{r events}
+final_id <- match_table %>% filter(stage == "Final") %>% pull(match_id)
+
+events <- fromJSON(paste0(base_url, "events/", final_id, ".json"), flatten = TRUE)
+
+cat("Events in the final:", nrow(events), "rows,", ncol(events), "columns\n")
+```
+
+### What kinds of events are recorded?
+
+```{r event-types}
+events %>%
+  count(type.name, sort = TRUE)
+```
+
+### Example passes
+
+Each pass records who made it, how long and how high it was, and whether it
+was completed. The outcome is empty (`NA`) when the pass was completed.
+
+```{r passes}
+events %>%
+  filter(type.name == "Pass") %>%
+  select(minute, team.name, player.name,
+         pass.length, pass.height.name, pass.outcome.name) %>%
+  head(8)
+```
+
+### Shots include expected goals (xG)
+
+xG is the probability that a shot becomes a goal, based on its location and
+type.
+
+```{r shots}
+events %>%
+  filter(type.name == "Shot") %>%
+  select(minute, team.name, player.name,
+         xG = shot.statsbomb_xg, outcome = shot.outcome.name) %>%
+  head(8)
+```
+
+## Step 4: Starting formations
+
+```{r formations}
+events %>%
+  filter(type.name == "Starting XI") %>%
+  select(team.name, formation = tactics.formation)
+```
+
+## Step 5: A first look at team tactics for this match
+
+We summarize each team's events into a few tactics stats. Period 5 is the
+penalty shootout, which we leave out so it doesn't inflate shots or xG.
+
+```{r team-summary}
+team_summary <- events %>%
+  filter(period < 5) %>%
+  group_by(team = team.name) %>%
+  summarise(
+    passes          = sum(type.name == "Pass"),
+    pass_completion = mean(is.na(pass.outcome.name[type.name == "Pass"])),
+    long_ball_pct   = mean(pass.length[type.name == "Pass"] > 30, na.rm = TRUE),
+    crosses         = sum(pass.cross %in% TRUE),
+    pressures       = sum(type.name == "Pressure"),
+    shots           = sum(type.name == "Shot"),
+    xG              = sum(shot.statsbomb_xg, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  # Possession share, approximated by each team's share of passes
+  mutate(possession_share = passes / sum(passes))
+
+team_summary %>%
+  mutate(across(c(pass_completion, long_ball_pct, possession_share), ~ round(.x, 3)),
+         xG = round(xG, 2))
+```
+
+## Step 6: How many matches can we use in total?
+
+```{r totals}
+count_matches <- function(cid, sid) {
+  nrow(fromJSON(paste0(base_url, "matches/", cid, "/", sid, ".json")))
+}
+intl$n_matches <- mapply(count_matches, intl$competition_id, intl$season_id)
+
+intl %>% select(competition_name, season_name, n_matches)
+
+cat("Total matches:", sum(intl$n_matches), "\n")
+```
+
+## Takeaways
+
+- StatsBomb gives us 314 men's international tournament matches from 2018 to 2024.
+- Every match has detailed events, so we can measure tactics such as possession,
+  passing style, pressing, crossing, and shot quality.
+- Next step: repeat Step 5 for all 314 matches to build one row per team per match.

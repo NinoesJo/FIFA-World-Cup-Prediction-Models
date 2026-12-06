@@ -13,16 +13,11 @@ execute:
 
 ## Purpose
 
-This document looks at what the free StatsBomb data contains before we build
-features for modeling. StatsBomb records every on-ball event in a match
-(passes, carries, pressures, shots, and so on), which lets us measure how
-teams play, not just how strong they are.
+This document looks at what the free StatsBomb data contains before we build features for modeling. StatsBomb records every on-ball event in a match (passes, carries, pressures, shots, and so on), which lets us measure how teams play, not just how strong they are.
 
-**Data source:** [StatsBomb Open Data](https://github.com/statsbomb/open-data).
-Data provided by StatsBomb.
+**Data source:** [StatsBomb Open Data](https://github.com/statsbomb/open-data). Data provided by StatsBomb.
 
-**Packages needed:** `jsonlite` and `dplyr`. Install them once with
-`install.packages(c("jsonlite", "dplyr"))`.
+**Packages needed:** `jsonlite` and `dplyr`. Install them once with `install.packages(c("jsonlite", "dplyr"))`.
 
 ```{r setup}
 library(jsonlite)
@@ -79,8 +74,7 @@ head(match_table, 10)
 
 ## Step 3: Events for one match (the 2022 final)
 
-Each match has thousands of events. Here we load the 2022 final,
-Argentina vs. France.
+Each match has thousands of events. Here we load the 2022 final, Argentina vs. France.
 
 ```{r events}
 final_id <- match_table %>% filter(stage == "Final") %>% pull(match_id)
@@ -99,8 +93,7 @@ events %>%
 
 ### Example passes
 
-Each pass records who made it, how long and how high it was, and whether it
-was completed. The outcome is empty (`NA`) when the pass was completed.
+Each pass records who made it, how long and how high it was, and whether it was completed. The outcome is empty (`NA`) when the pass was completed.
 
 ```{r passes}
 events %>%
@@ -112,8 +105,7 @@ events %>%
 
 ### Shots include expected goals (xG)
 
-xG is the probability that a shot becomes a goal, based on its location and
-type.
+xG is the probability that a shot becomes a goal, based on its location and type.
 
 ```{r shots}
 events %>%
@@ -133,8 +125,7 @@ events %>%
 
 ## Step 5: A first look at team tactics for this match
 
-We summarize each team's events into a few tactics stats. Period 5 is the
-penalty shootout, which we leave out so it doesn't inflate shots or xG.
+We summarize each team's events into a few tactics stats. Period 5 is the penalty shootout, which we leave out so it doesn't inflate shots or xG.
 
 ```{r team-summary}
 team_summary <- events %>%
@@ -171,9 +162,139 @@ intl %>% select(competition_name, season_name, n_matches)
 cat("Total matches:", sum(intl$n_matches), "\n")
 ```
 
+## Step 7: Repeat Step 5 for all 314 matches
+
+Now we compute the same tactics stats for every match, giving one row per team per match. We also add each team's opponent, goals, and result (Win / Draw / Loss), which we will need for modeling.
+
+- **Scores** are after extra time. Matches decided by a **penalty shootout count as a draw**.
+- `minutes_played` is about 90 for normal matches and about 120 with extra time, so counts like passes and pressures can later be scaled per 90 minutes.
+
+::: callout-note
+The first run downloads the event file for every match (about 1 GB), which takes roughly 10-20 minutes. The finished table is saved to `team_match_stats.csv`, and later renders simply read that file.
+:::
+
+```{r all-matches}
+out_file <- "team_match_stats.csv"
+
+# Helper: return a column if it exists in this match's events, otherwise NA.
+# (A few columns, like pass.cross, are missing from matches where no event used them.)
+col_or_na <- function(df, name) {
+  if (name %in% names(df)) df[[name]] else rep(NA, nrow(df))
+}
+
+# Summarise one match's events into one row per team (same stats as Step 5)
+summarise_match <- function(match_id) {
+  ev <- fromJSON(paste0(base_url, "events/", match_id, ".json"), flatten = TRUE)
+
+  ev <- data.frame(
+    team         = ev$team.name,
+    type         = ev$type.name,
+    period       = ev$period,
+    minute       = ev$minute,
+    pass_length  = col_or_na(ev, "pass.length"),
+    pass_outcome = col_or_na(ev, "pass.outcome.name"),
+    pass_cross   = col_or_na(ev, "pass.cross"),
+    xg           = col_or_na(ev, "shot.statsbomb_xg"),
+    formation    = col_or_na(ev, "tactics.formation")
+  )
+
+  # Starting formation for each team
+  formations <- ev %>%
+    filter(type == "Starting XI") %>%
+    select(team, formation)
+
+  ev %>%
+    filter(period < 5) %>%                       # leave out penalty shootouts
+    group_by(team) %>%
+    summarise(
+      passes          = sum(type == "Pass"),
+      pass_completion = mean(is.na(pass_outcome[type == "Pass"])),
+      long_ball_pct   = mean(pass_length[type == "Pass"] > 30, na.rm = TRUE),
+      crosses         = sum(pass_cross %in% TRUE),
+      pressures       = sum(type == "Pressure"),
+      shots           = sum(type == "Shot"),
+      xG              = sum(xg, na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    mutate(possession_share = passes / sum(passes),
+           minutes_played   = max(ev$minute[ev$period < 5]) + 1,  # 90+ or 120+ with extra time
+           match_id         = match_id) %>%
+    left_join(formations, by = "team")
+}
+
+if (file.exists(out_file)) {
+  team_match_stats <- read.csv(out_file)
+} else {
+
+  # 7a. Match information for all six tournaments
+  all_matches <- bind_rows(lapply(seq_len(nrow(intl)), function(i) {
+    m <- fromJSON(paste0(base_url, "matches/", intl$competition_id[i], "/",
+                         intl$season_id[i], ".json"), flatten = TRUE)
+    data.frame(
+      match_id   = m$match_id,
+      tournament = paste(intl$competition_name[i], intl$season_name[i]),
+      match_date = m$match_date,
+      stage      = m$competition_stage.name,
+      home_team  = m$home_team.home_team_name,
+      away_team  = m$away_team.away_team_name,
+      home_score = m$home_score,
+      away_score = m$away_score
+    )
+  }))
+
+  # 7b. Summarise every match (with a progress message every 25 matches)
+  stats_list <- vector("list", nrow(all_matches))
+  for (i in seq_len(nrow(all_matches))) {
+    stats_list[[i]] <- tryCatch(
+      summarise_match(all_matches$match_id[i]),
+      error = function(e) {
+        message("Failed on match ", all_matches$match_id[i], ": ", conditionMessage(e))
+        NULL
+      }
+    )
+    if (i %% 25 == 0) message(i, " of ", nrow(all_matches), " matches done")
+  }
+  team_stats <- bind_rows(stats_list)
+
+  # 7c. Add the opponent, goals, and result for each team.
+  #     Score is after extra time; penalty shootouts count as a draw.
+  team_match_stats <- team_stats %>%
+    left_join(all_matches, by = "match_id") %>%
+    mutate(
+      is_home       = team == home_team,
+      opponent      = ifelse(is_home, away_team, home_team),
+      goals_for     = ifelse(is_home, home_score, away_score),
+      goals_against = ifelse(is_home, away_score, home_score),
+      result        = case_when(goals_for > goals_against ~ "Win",
+                                goals_for == goals_against ~ "Draw",
+                                TRUE ~ "Loss")
+    ) %>%
+    select(match_id, tournament, match_date, stage, team, opponent, is_home,
+           goals_for, goals_against, result, formation, minutes_played,
+           passes, pass_completion, long_ball_pct, crosses, pressures,
+           shots, xG, possession_share) %>%
+    arrange(match_date, match_id, team)
+
+  write.csv(team_match_stats, out_file, row.names = FALSE)
+}
+
+# Formation is stored as a number (e.g. 4231). Turn it into a readable
+# category label (e.g. "4-2-3-1") so R treats it as a factor, not a number.
+team_match_stats$formation <- sapply(
+  strsplit(gsub("-", "", as.character(team_match_stats$formation)), ""),
+  paste, collapse = "-"
+)
+
+# 7d. Quick checks
+cat("Rows:", nrow(team_match_stats), "(should be 2 x number of matches)\n")
+cat("Matches:", n_distinct(team_match_stats$match_id), "\n")
+head(team_match_stats)
+table(team_match_stats$tournament)
+table(team_match_stats$result)
+```
+
 ## Takeaways
 
 - StatsBomb gives us 314 men's international tournament matches from 2018 to 2024.
-- Every match has detailed events, so we can measure tactics such as possession,
-  passing style, pressing, crossing, and shot quality.
-- Next step: repeat Step 5 for all 314 matches to build one row per team per match.
+- Every match has detailed events, so we can measure tactics such as possession, passing style, pressing, crossing, and shot quality.
+- Step 7 builds the full dataset: one row per team per match, saved as `team_match_stats.csv`.

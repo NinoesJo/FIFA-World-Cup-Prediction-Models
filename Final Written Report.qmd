@@ -50,9 +50,22 @@ Aerial strength (matchup only): Share of aerial duels won
 
 ## Conclusion
 
-### Weakness
+### Limitations
+
+• Small sample. 314 matches is small for an ordinal model with smooth and interaction terms. Effects that are real but modest may still be too small to detect.
+• Association, not causation. Teams choose their style partly in response to the opponent and the situation, so our estimates are associations. The what-if curves should be read as "teams that played this way did this well against opponents like this", not as guaranteed effects.
+• Style is measured within a tournament. A team's profile comes from at most about seven matches, so it is noisy. Shrinkage helps, but early-tournament profiles rest mostly on the overall average.
+• Different tournaments. World Cups, Euros, Copa América and AFCON differ in climate, travel and squad depth. Leave-one-tournament-out validation tests whether results carry over across them, but six folds is few.
+• Proportional odds. The model assumes each predictor shifts the whole win–draw–loss distribution the same way. A style that mainly turns losses into draws.
+• Not included: player-level information (injuries, lineups), in-match tactical changes and substitutions, and bookmaker odds. Odds would be the natural benchmark for the betting audience.
 
 ### Future Direction
+
+To extend the project, we would:
+1.  Add club-level StatsBomb data, such as the free 2015/16 Big 5 leagues release (1,826 matches), to test whether the matchup effects hold in a much larger sample.
+2.  Use StatsBomb 360 freeze-frame data, available for some of these tournaments, to measure defensive line height and compactness directly.
+3.  Add pre-match bookmaker odds to test whether style and matchup information predicts results the market misses.
+4.  Model in-match game state, so tactical choices are judged by what a team does when level, ahead or behind.
 
 ## Acknowledgments
 

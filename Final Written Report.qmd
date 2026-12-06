@@ -4,23 +4,56 @@ format: pdf
 editor: visual
 ---
 
-## Quarto
+## Introduction
 
-Quarto enables you to weave together content and executable code into a finished document. To learn more about Quarto see <https://quarto.org>.
+Soccer, better know as football for fans around this world, is arguably the most famous sport known to man kind. Embedded within centuries of culture and ingrained into traditions, fans are beyond excited for their teams to win it all. Beyond the confines of money, transfers, and resources we plan to model coaching technique that could potentially change the outcome for games.
 
-## Running Code
+It is obvious that national teams like Spain and France tends to have more resources, but those are embedded within history and hard to control. As sports fans and critics we plan to focus more on the coaches and manager's decisions for play style rather than advance statistics for betting odds. We hope to elaborate more on these tactics and potentially give ideas to the next generation of underdogs. 
 
-When you click the **Render** button a document will be generated that includes both content and the output of embedded code. You can embed code like this:
+Evidently, we first must define what play style consists of. Simple looking at the soccer formations is not enough and thus we try to incorporate other metrics of style of play that includes but are not limited to: whether a team likes to have set plays (i.e. corners and free kicks), certain types of passing (i.e. pass number, pass accuracy, and types of passing like long balls, through balls, or ground balls).
 
-```{r}
-1 + 1
-```
+### Goals:
 
-You can add options to executable code like this
+A national team coach gets only a few days with the players before a tournament as players start getting ready for this international break (not really a break but it is a break from their club teams). Then come three group matches, and possibly knockout games every four days. Unlike club managers, they can't learn their opponents over a 38-game season. Many World Cup or European Championship opponents are teams their side has rarely or never played. Every preparation decision is therefore a bet on a matchup: should we press this opponent high, sit deep and counter, or go direct?
 
-```{r}
-#| echo: false
-2 * 2
-```
+Most public soccer analytics answers a different question: which team is better? Ratings such as Elo predict results well, but they give a coach nothing to act on. A coach can't change the squad's quality in four days. What they can change is how the team plays. The practical question is whether those choices matter once quality is accounted for, and whether the answer depends on the opponent's own style.
+For example, a high press may be very effective against a team that builds slowly from the back, yet risky against a team that plays long balls over it. If such interactions exist, a "best style" in the abstract is the wrong target. The right target is the best style against this opponent. That is the angle of this project.
 
-The `echo: false` option disables the printing of code (only output is displayed).
+Hence we have two goals: The first and most important goal is to be able to interpret how play-style affect math results and the second is to be able to make prediction and quantify uncertainties from manager-controllable predictors. 
+
+### Relevance:
+
+### Data:
+
+StatsBomb Open Data (github.com/statsbomb/open-data) is our main source. StatsBomb is a professional data provider that hand-codes every on-ball event in a match from video: passes, carries, pressures, tackles, interceptions, shots and more. Each event has a timestamp, the player, pitch coordinates and outcome details. Each shot also comes with StatsBomb's expected-goals (xG) value. We read the JSON files directly from GitHub in R with jsonlite. We use every men's international tournament from 2018 onward in the open data (n = 314). 
+
+The response is the match result from Team A's point of view, an ordered three-level variable: loss < draw < win. We use the score at the end of regulation time (90 minutes plus stoppage), computed from goal events in periods 1 and 2. A knockout match that goes to extra time is therefore a draw. This keeps all 314 matches on the same footing: extra time and penalties are a different game state, played by tired teams under different incentives. 
+
+Predictors were obtained through aggregation and a little bit of data manipulation. Below list the set of predictors that we felt were most able to be controlled by the managers/coaches:
+
+Possession share: Team passes / total passes in the match (Does the team want the ball?)
+Directness: Share of passes longer than 30 m or average forward metres per pass (Patient build-up vs. going long)
+Pressing intensity (PPDA): Opponent passes in its own 60% of the pitch / our defensive actions (tackles, interceptions, fouls, challenges) in that zone. Lower = more pressing. (How aggressively the team tries to win the ball back)
+Pressing height: Average distance from own goal of the team's pressure events (Pressing high vs. defending deep)
+Crossing reliance: Crosses per 100 passes in the final third (Attacking through wide areas and crosses)
+Chance quality: Non-penalty xG per shot (Waiting for clear chances vs. shooting from anywhere)
+Aerial strength (matchup only): Share of aerial duels won
+(Used only in the crossing × aerial matchup term)
+
+## Modeling and Justification
+
+### Multiclass Baseline Logistic Model
+
+### SVM
+
+## Inference and Results
+
+## Conclusion
+
+### Weakness
+
+### Future Direction
+
+## Acknowledgments
+
+## Appendix

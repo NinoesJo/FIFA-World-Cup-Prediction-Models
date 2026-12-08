@@ -253,6 +253,245 @@ tm %>%
 
 ### SVM
 
+### Ordinal Logistic GAM
+
+The result is ordered (loss < draw < win), and the EDA suggested that some style variables act nonlinearly. An ordinal logistic generalized additive model (GAM) handles both: it keeps the proportional-odds structure for the ordered response, but replaces each linear term with a smooth function that is estimated from the data.
+
+**Model.** Let $Y_i \in \{1, 2, 3\}$ (loss, draw, win) be the result of match $i$ from Team A's point of view. The model is written through a latent "performance" variable $Y_i^* = \eta_i + \varepsilon_i$ with $\varepsilon_i \sim \text{Logistic}(0, 1)$, where we observe $Y_i = r$ when $\theta_{r-1} < Y_i^* \le \theta_r$. This gives the cumulative logit model
+
+$$
+P(Y_i \le r \mid \mathbf{x}_i) = \frac{\exp(\theta_r - \eta_i)}{1 + \exp(\theta_r - \eta_i)}, \qquad r = 1, 2,
+$$
+
+with cut points $-\infty = \theta_0 < \theta_1 < \theta_2 < \theta_3 = \infty$ ($\theta_1 = -1$ is fixed for identifiability and $\theta_2$ is estimated). The additive predictor is
+
+$$
+\eta_i = \beta_0 + f_0(\text{rankdiff}_i) + \sum_{j=1}^{6} f_j(d_{ij}) + f_7(\text{direct}_i^{A}, \text{height}_i^{B}) + f_8(\text{cross}_i^{A}, \text{aerial}_i^{B}),
+$$
+
+where $\text{rankdiff}_i$ is the FIFA rank difference (the quality control), $d_{ij} = \tilde{x}_{ij}^{A} - \tilde{x}_{ij}^{B}$ is the difference between the two teams' pre-match profiles for style variable $j$ (possession share, long-ball share, log PPDA, pressing height, crossing reliance and chance quality), and $f_7, f_8$ are tensor-product interactions for the two matchups (directness against the opponent's pressing height, crossing against the opponent's aerial strength). The class probabilities are
+
+$$
+P(Y_i = r \mid \mathbf{x}_i) = P(Y_i \le r \mid \mathbf{x}_i) - P(Y_i \le r - 1 \mid \mathbf{x}_i).
+$$
+
+A larger $\eta_i$ moves probability from loss toward win, and $\exp\{f_j(a) - f_j(b)\}$ is the odds ratio of a better result when style difference $j$ changes from $b$ to $a$.
+
+**Pre-match profiles.** In-match style values partly reflect the score, so each team's style is the average of its *earlier* matches in the same tournament, shrunk toward the overall mean $\bar{x}_j$:
+
+$$
+\tilde{x}_{ij} = \frac{\sum_{t < i} x_{tj} + m\,\bar{x}_j}{n_i + m},
+$$
+
+where $n_i$ is the number of earlier matches and $m$ is the shrinkage strength. In a team's first match the profile equals the overall mean.
+
+**Estimation.** Each $f_j$ is a penalized thin-plate regression spline, $f_j(x) = \sum_{k} \beta_{jk} b_{jk}(x)$, and the coefficients maximize the penalized log-likelihood
+
+$$
+\ell_p(\boldsymbol{\beta}, \theta_2) = \sum_{i=1}^{n} \log P(Y_i = y_i \mid \mathbf{x}_i) - \frac{1}{2} \sum_{j} \lambda_j \boldsymbol{\beta}_j^\top \mathbf{S}_j \boldsymbol{\beta}_j .
+$$
+
+The smoothing parameters $\lambda_j$ are chosen by REML. An extra penalty on each smooth's null space (`select = TRUE`) lets a term shrink all the way to zero, which acts as variable selection.
+
+**Tuning.** Three choices are not estimated by REML, so we tune them by stratified 10-fold cross-validation over matches: the shrinkage strength $m \in \{1, 3, 6\}$, the multiplier $\gamma \in \{1, 1.5, 3\}$ that makes REML favor smoother fits, and whether the two matchup terms are included. We pick the combination with the lowest out-of-fold log loss, $-\frac{1}{n}\sum_i \log \hat{p}_{i, y_i}$, and also report the ranked probability score (RPS), which respects the ordering of the outcomes, and accuracy.
+
+```{r gam-data}
+#| message: false
+library(mgcv)
+
+ranked <- read_csv("team_match_stats_ranked.csv", show_col_types = FALSE) %>%
+  mutate(result   = factor(result, levels = c("Loss", "Draw", "Win")),
+         log_ppda = log(ppda))
+
+gam_style_vars <- c("possession_share", "long_ball_pct", "log_ppda", "pressing_height",
+                    "crosses_per100_ft", "npxg_per_shot", "aerial_win_pct")
+
+# One row per match (Team A = the listed home side) with pre-match style profiles.
+# A profile is the mean of the team's earlier matches in the tournament, shrunk
+# toward the overall mean with strength m.
+make_match_data <- function(m) {
+  overall <- colMeans(ranked[gam_style_vars], na.rm = TRUE)
+
+  profiles <- ranked %>%
+    arrange(match_date, match_id) %>%
+    group_by(tournament, team) %>%
+    mutate(across(all_of(gam_style_vars), function(x) {
+      prior_sum <- lag(cumsum(replace_na(x, 0)), default = 0)
+      prior_n   <- lag(cumsum(!is.na(x)), default = 0)
+      (prior_sum + m * overall[cur_column()]) / (prior_n + m)
+    }, .names = "p_{.col}")) %>%
+    ungroup() %>%
+    select(match_id, team, starts_with("p_"))
+
+  ranked %>%
+    filter(is_home) %>%
+    select(match_id, tournament, match_date, stage, team, opponent, result, rank_diff) %>%
+    left_join(profiles, by = c("match_id", "team")) %>%
+    left_join(rename_with(profiles, ~ sub("^p_", "o_", .x), starts_with("p_")),
+              by = c("match_id", "opponent" = "team")) %>%
+    mutate(
+      y            = as.integer(result),          # 1 = Loss, 2 = Draw, 3 = Win
+      d_possession = p_possession_share  - o_possession_share,
+      d_direct     = p_long_ball_pct     - o_long_ball_pct,
+      d_ppda       = p_log_ppda          - o_log_ppda,
+      d_height     = p_pressing_height   - o_pressing_height,
+      d_cross      = p_crosses_per100_ft - o_crosses_per100_ft,
+      d_quality    = p_npxg_per_shot     - o_npxg_per_shot
+    )
+}
+
+fit_ogam <- function(data, gamma, matchup) {
+  f <- y ~ s(rank_diff, k = 4) + s(d_possession, k = 4) + s(d_direct, k = 4) +
+    s(d_ppda, k = 4) + s(d_height, k = 4) + s(d_cross, k = 4) + s(d_quality, k = 4)
+  if (matchup) {
+    f <- update(f, . ~ . + ti(p_long_ball_pct, o_pressing_height, k = 3) +
+                  ti(p_crosses_per100_ft, o_aerial_win_pct, k = 3))
+  }
+  gam(f, family = ocat(R = 3), data = data, method = "REML",
+      select = TRUE, gamma = gamma)
+}
+
+# Scoring rules for an n x 3 matrix of probabilities p and outcomes y in 1:3
+log_loss <- function(p, y) -mean(log(pmax(p[cbind(seq_along(y), y)], 1e-12)))
+rps <- function(p, y) {
+  observed <- outer(y, 1:3, "<=") * 1
+  mean(rowSums((t(apply(p, 1, cumsum)) - observed)^2) / 2)
+}
+accuracy <- function(p, y) mean(max.col(p, ties.method = "first") == y)
+```
+
+```{r gam-cv}
+#| cache: true
+# Stratified 10-fold CV: the same folds are used for every candidate model
+set.seed(2026)
+K <- 10
+match_base <- make_match_data(1)
+fold_id <- integer(nrow(match_base))
+for (lv in levels(match_base$result)) {
+  idx <- which(match_base$result == lv)
+  fold_id[idx] <- sample(rep(1:K, length.out = length(idx)))
+}
+folds <- tibble(match_id = match_base$match_id, fold = fold_id)
+y_obs <- match_base$y
+
+# Out-of-fold probabilities for one combination of tuning parameters
+cv_ogam <- function(m, gamma, matchup) {
+  d <- make_match_data(m) %>% left_join(folds, by = "match_id")
+  p <- matrix(NA_real_, nrow(d), 3)
+  for (j in 1:K) {
+    fit <- fit_ogam(d[d$fold != j, ], gamma, matchup)
+    p[d$fold == j, ] <- predict(fit, newdata = d[d$fold == j, ], type = "response")
+  }
+  p
+}
+
+cv_results <- expand_grid(m = c(1, 3, 6), gamma = c(1, 1.5, 3),
+                          matchup = c(FALSE, TRUE)) %>%
+  mutate(oof      = pmap(list(m, gamma, matchup), cv_ogam),
+         log_loss = map_dbl(oof, log_loss, y = y_obs),
+         rps      = map_dbl(oof, rps, y = y_obs),
+         accuracy = map_dbl(oof, accuracy, y = y_obs)) %>%
+  arrange(log_loss)
+
+# Benchmarks on the same folds: outcome frequencies only, and FIFA rank only
+p_freq <- p_rank <- matrix(NA_real_, nrow(match_base), 3)
+for (j in 1:K) {
+  train <- match_base[fold_id != j, ]
+  test  <- match_base[fold_id == j, ]
+  p_freq[fold_id == j, ] <- matrix(prop.table(table(train$result)),
+                                   nrow(test), 3, byrow = TRUE)
+  rank_fit <- gam(y ~ rank_diff, family = ocat(R = 3), data = train, method = "REML")
+  p_rank[fold_id == j, ] <- predict(rank_fit, newdata = test, type = "response")
+}
+```
+
+```{r tab-gam-tuning}
+cv_results %>%
+  transmute(`Shrinkage m` = m, `Gamma` = gamma,
+            `Matchup terms` = if_else(matchup, "Yes", "No"),
+            `Log loss` = log_loss, RPS = rps, Accuracy = accuracy) %>%
+  kable(digits = 4, caption = "10-fold cross-validated performance of the ordinal GAM for every tuning combination, best first.")
+```
+
+```{r tab-gam-compare}
+best <- cv_results %>% slice(1)
+p_gam <- best$oof[[1]]
+
+tibble(
+  Model = c("Outcome frequencies only", "Ordinal logit, FIFA rank only",
+            "Ordinal GAM (tuned)"),
+  probs = list(p_freq, p_rank, p_gam)
+) %>%
+  mutate(`Log loss` = map_dbl(probs, log_loss, y = y_obs),
+         RPS        = map_dbl(probs, rps, y = y_obs),
+         Accuracy   = map_dbl(probs, accuracy, y = y_obs)) %>%
+  select(-probs) %>%
+  kable(digits = 4, caption = "Out-of-fold performance of the tuned ordinal GAM against two benchmarks (same folds). Lower log loss and RPS are better.")
+```
+
+Cross-validation chose $m$ = `r best$m`, $\gamma$ = `r best$gamma` and `r if_else(best$matchup, "kept", "dropped")` the matchup terms. The tuned model is then refit on all `r nrow(match_base)` matches.
+
+```{r gam-final}
+match_data <- make_match_data(best$m)
+gam_final  <- fit_ogam(match_data, best$gamma, best$matchup)
+
+# Estimated cut points (theta_1 is fixed at -1)
+theta_hat <- gam_final$family$getTheta(TRUE)
+
+summary(gam_final)$s.table %>%
+  as.data.frame() %>%
+  rownames_to_column("Term") %>%
+  kable(digits = 3, caption = "Smooth terms of the final ordinal GAM. An effective degrees of freedom (edf) near 0 means the term was shrunk out of the model; an edf near 1 means a roughly linear effect.")
+```
+
+The estimated cut points are $\hat\theta_1$ = `r round(theta_hat[1], 2)` (fixed) and $\hat\theta_2$ = `r round(theta_hat[2], 2)`, and the model explains `r round(100 * summary(gam_final)$dev.expl, 1)`% of the deviance.
+
+```{r fig-gam-smooths}
+#| fig-cap: "Estimated smooth effects in the final ordinal GAM on the latent (log-odds) scale, with 95% bands. A flat line at zero means the term was shrunk out."
+#| fig-height: 5.5
+plot(gam_final, pages = 1, shade = TRUE, scale = 0)
+```
+
+**Predictions.** Every match has an out-of-fold prediction, made by a model that never saw that match. The table below shows them for the ten most recent matches in the data, and the confusion matrix covers all matches.
+
+```{r tab-gam-predictions}
+oof_pred <- match_base %>%
+  select(match_id, tournament, match_date, stage, team, opponent, result) %>%
+  mutate(p_loss = p_gam[, 1], p_draw = p_gam[, 2], p_win = p_gam[, 3],
+         predicted = factor(c("Loss", "Draw", "Win")[max.col(p_gam, ties.method = "first")],
+                            levels = c("Loss", "Draw", "Win")))
+
+oof_pred %>%
+  arrange(desc(match_date), desc(match_id)) %>%
+  slice_head(n = 10) %>%
+  transmute(Date = match_date, `Team A` = team, `Team B` = opponent,
+            `P(Loss)` = p_loss, `P(Draw)` = p_draw, `P(Win)` = p_win,
+            Predicted = predicted, Actual = result) %>%
+  kable(digits = 2, caption = "Out-of-fold predicted probabilities (from Team A's point of view) for the ten most recent matches.")
+```
+
+```{r tab-gam-confusion}
+table(Predicted = oof_pred$predicted, Actual = oof_pred$result) %>%
+  kable(caption = "Out-of-fold confusion matrix for the tuned ordinal GAM (rows = predicted, columns = actual).")
+```
+
+The fitted model can also score a matchup that has not been played. Below, Team A is ranked 10 places above Team B and the two teams have identical style profiles, except that Team A presses more intensely (its PPDA is 20% lower).
+
+```{r tab-gam-whatif}
+whatif <- match_data %>%
+  summarise(across(c(starts_with("p_"), starts_with("o_")), mean)) %>%
+  mutate(rank_diff = 10, d_possession = 0, d_direct = 0, d_height = 0,
+         d_cross = 0, d_quality = 0) %>%
+  expand_grid(Scenario = c("Same pressing intensity", "Team A presses more (PPDA 20% lower)")) %>%
+  mutate(d_ppda = if_else(Scenario == "Same pressing intensity", 0, log(0.8)))
+
+whatif_p <- predict(gam_final, newdata = whatif, type = "response")
+
+tibble(Scenario = whatif$Scenario, `P(Loss)` = whatif_p[, 1],
+       `P(Draw)` = whatif_p[, 2], `P(Win)` = whatif_p[, 3]) %>%
+  kable(digits = 3, caption = "Predicted probabilities from the final model for a hypothetical match in which Team A is ranked 10 places higher.")
+```
+
 ## Inference and Results
 
 ## Conclusion

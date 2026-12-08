@@ -42,7 +42,210 @@ Aerial strength (matchup only): Share of aerial duels won
 
 ## EDA
 
+```{r setup}
+library(tidyverse)
+library(knitr)
+theme_set(theme_minimal(base_size = 10))
 
+tm <- read_csv("team_match_stats.csv", show_col_types = FALSE) %>%
+  mutate(
+    result      = factor(result, levels = c("Loss", "Draw", "Win")),
+    score       = case_when(result == "Win" ~ 1, result == "Draw" ~ 0.5, TRUE ~ 0),
+    stage_group = if_else(stage == "Group Stage", "Group stage", "Knockout"),
+    extra_time  = minutes_played > 110
+  )
+
+# One row per match
+matches <- tm %>% distinct(match_id, .keep_all = TRUE)
+
+style_labels <- c(
+  possession_share  = "Possession share",
+  pass_completion   = "Pass completion",
+  long_ball_pct     = "Long-ball share",
+  fwd_dist_per_pass = "Forward distance per pass",
+  ppda              = "PPDA (lower = more pressing)",
+  pressing_height   = "Pressing height",
+  crosses_per100_ft = "Crosses per 100 final-third passes",
+  npxg_per_shot     = "Non-penalty xG per shot",
+  aerial_win_pct    = "Aerial duels won"
+)
+
+result_colors <- c(Loss = "#c0504d", Draw = "#9e9e9e", Win = "#4f81bd")
+
+style_long <- tm %>%
+  select(match_id, team, result, score, all_of(names(style_labels))) %>%
+  pivot_longer(all_of(names(style_labels)), names_to = "variable") %>%
+  mutate(variable = factor(variable, levels = names(style_labels)))
+```
+
+# Data overview
+
+```{r tab-tournaments}
+tm %>%
+  group_by(Tournament = tournament) %>%
+  summarise(
+    first_date           = min(match_date),
+    Matches              = n_distinct(match_id),
+    Teams                = n_distinct(team),
+    `Draw rate`          = mean(result == "Draw"),
+    `Went to extra time` = n_distinct(match_id[extra_time]),
+    .groups = "drop"
+  ) %>%
+  arrange(first_date) %>%
+  select(-first_date) %>%
+  bind_rows(tibble(Tournament = "Total",
+                   Matches = n_distinct(tm$match_id),
+                   Teams = n_distinct(tm$team),
+                   `Draw rate` = mean(matches$result == "Draw"),
+                   `Went to extra time` = sum(matches$extra_time))) %>%
+  kable(digits = 2, caption = "Matches, teams, draw rate and extra-time matches per tournament.")
+```
+
+# Response variable
+
+```{r fig-outcomes}
+#| fig-cap: "Share of matches ending in a draw, by stage (labels are match counts). Draws are common enough that win/draw/loss should be modeled as an ordered outcome rather than win vs. loss."
+#| fig-height: 3
+matches %>%
+  mutate(outcome = if_else(result == "Draw", "Draw", "Decided")) %>%
+  count(stage_group, outcome) %>%
+  group_by(stage_group) %>%
+  mutate(share = n / sum(n)) %>%
+  ggplot(aes(stage_group, share, fill = outcome)) +
+  geom_col(width = 0.6) +
+  geom_text(aes(label = n), position = position_stack(vjust = 0.5), size = 3.2) +
+  scale_fill_manual(values = c(Decided = "#4f81bd", Draw = "#9e9e9e")) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = NULL, y = "Share of matches", fill = NULL)
+```
+
+# Tactical style variables
+
+```{r tab-summary}
+style_long %>%
+  group_by(variable) %>%
+  summarise(
+    Mean    = mean(value, na.rm = TRUE),
+    SD      = sd(value, na.rm = TRUE),
+    Min     = min(value, na.rm = TRUE),
+    Median  = median(value, na.rm = TRUE),
+    Max     = max(value, na.rm = TRUE),
+    Missing = sum(is.na(value)),
+    .groups = "drop"
+  ) %>%
+  mutate(Variable = style_labels[as.character(variable)]) %>%
+  select(Variable, Mean:Missing) %>%
+  kable(digits = 2, caption = "Summary of the tactical style variables (628 team-matches).")
+```
+
+```{r fig-hist}
+#| fig-cap: "Distributions of the tactical style variables across all team-matches. PPDA is strongly right-skewed, so a log scale may suit it better in the model."
+#| fig-height: 5.5
+style_long %>%
+  filter(!is.na(value)) %>%
+  ggplot(aes(value)) +
+  geom_histogram(bins = 30, fill = "#4f81bd", color = "white") +
+  facet_wrap(~ variable, scales = "free", ncol = 3,
+             labeller = as_labeller(style_labels)) +
+  labs(x = NULL, y = "Team-matches") +
+  theme(strip.text = element_text(size = 8))
+```
+
+# Style and results
+
+```{r fig-box}
+#| fig-cap: "Each style variable by match result. These are in-match values, so they partly reflect the score (a leading team often sits back), which is why the model uses pre-match style profiles."
+#| fig-height: 5.5
+style_long %>%
+  filter(!is.na(value)) %>%
+  ggplot(aes(result, value, fill = result)) +
+  geom_boxplot(width = 0.6, outlier.size = 0.5, show.legend = FALSE) +
+  facet_wrap(~ variable, scales = "free_y", ncol = 3,
+             labeller = as_labeller(style_labels)) +
+  scale_fill_manual(values = result_colors) +
+  labs(x = NULL, y = NULL) +
+  theme(strip.text = element_text(size = 8))
+```
+
+```{r fig-binned}
+#| fig-cap: "Average result (Loss = 0, Draw = 0.5, Win = 1) by quintile of each style variable. Curves that bend or level off suggest nonlinear effects, which motivates smooth (GAM) terms."
+#| fig-height: 5.5
+style_long %>%
+  filter(!is.na(value)) %>%
+  group_by(variable) %>%
+  mutate(bin = ntile(value, 5)) %>%
+  group_by(variable, bin) %>%
+  summarise(x = mean(value), avg_result = mean(score), .groups = "drop") %>%
+  ggplot(aes(x, avg_result)) +
+  geom_hline(yintercept = 0.5, linetype = "dashed", color = "grey60") +
+  geom_line(color = "#4f81bd") +
+  geom_point(color = "#4f81bd", size = 2) +
+  facet_wrap(~ variable, scales = "free_x", ncol = 3,
+             labeller = as_labeller(style_labels)) +
+  labs(x = "Quintile mean", y = "Average result") +
+  theme(strip.text = element_text(size = 8))
+```
+
+# Correlation among style variables
+
+```{r fig-corr}
+#| fig-cap: "Correlations among the style variables. Highly correlated pairs (e.g., possession, pass completion and long-ball share) carry overlapping information and should not all enter the model unchanged."
+#| fig-height: 5
+cm <- cor(tm[names(style_labels)], use = "pairwise.complete.obs")
+dimnames(cm) <- list(style_labels, style_labels)
+
+as.data.frame(as.table(cm)) %>%
+  ggplot(aes(Var1, Var2, fill = Freq)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = sprintf("%.2f", Freq)), size = 2.6) +
+  scale_fill_gradient2(low = "#c0504d", mid = "white", high = "#4f81bd",
+                       limits = c(-1, 1), name = "r") +
+  labs(x = NULL, y = NULL) +
+  theme(axis.text.x = element_text(angle = 40, hjust = 1, size = 7),
+        axis.text.y = element_text(size = 7))
+```
+
+# Formations
+
+```{r tab-formations}
+tm %>%
+  group_by(Formation = formation) %>%
+  summarise(
+    `Team-matches` = n(),
+    `Win rate`     = mean(result == "Win"),
+    `Draw rate`    = mean(result == "Draw"),
+    `Avg. result`  = mean(score),
+    .groups = "drop"
+  ) %>%
+  arrange(desc(`Team-matches`)) %>%
+  slice_head(n = 8) %>%
+  kable(digits = 2, caption = "The eight most used starting formations and their results.")
+```
+
+# A first look at a matchup
+
+```{r fig-matchup}
+#| fig-cap: "Average result by a team's long-ball share (rows) and its opponent's pressing height (columns), in terciles; n = team-matches per cell. If the best row changes across columns, directness works differently against high and low presses."
+#| fig-height: 3.2
+opp <- tm %>% select(match_id, opponent = team, opp_press_height = pressing_height)
+
+tm %>%
+  left_join(opp, by = c("match_id", "opponent")) %>%
+  mutate(
+    direct   = factor(ntile(long_ball_pct, 3), levels = 1:3,
+                      labels = c("Short passing", "Mixed", "Direct")),
+    opp_high = factor(ntile(opp_press_height, 3), levels = 1:3,
+                      labels = c("Low press", "Mid press", "High press"))
+  ) %>%
+  group_by(direct, opp_high) %>%
+  summarise(avg_result = mean(score), n = n(), .groups = "drop") %>%
+  ggplot(aes(opp_high, direct, fill = avg_result)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = sprintf("%.2f\n(n = %d)", avg_result, n)), size = 3) +
+  scale_fill_gradient2(low = "#c0504d", mid = "white", high = "#4f81bd",
+                       midpoint = 0.5, name = "Avg. result") +
+  labs(x = "Opponent's pressing height", y = "Team's passing style")
+```
 
 ## Modeling and Justification
 

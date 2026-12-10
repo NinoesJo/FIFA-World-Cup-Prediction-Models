@@ -1,0 +1,589 @@
+---
+title: "Model Comparison: Predicting International Match Results"
+subtitle: "STA 325 Final Project"
+format:
+  html:
+    toc: true
+    embed-resources: true
+    df-print: kable
+execute:
+  warning: false
+  message: false
+editor: 
+  markdown: 
+    wrap: 72
+---
+
+## Purpose
+
+Our first ordinal GAM predicted the correct result (loss, draw or win)
+in about 51% of matches. This document asks two questions:
+
+1.  Can a different model from class predict results more accurately?
+2.  If not, why does accuracy stop where it does, and which model should
+    we use?
+
+We compare the classification methods from the course on the same data
+and the same cross-validation folds: ordinal and multinomial logistic
+regression, LDA, QDA, naive Bayes, KNN, a classification tree, random
+forest, boosting, support vector machines and an ordinal GAM.
+
+**Files needed in this folder:** `team_match_stats_ranked.csv` (built in
+`explore_statsbomb.qmd`).
+
+```{r setup}
+library(tidyverse)
+library(knitr)
+library(MASS, exclude = "select")   # polr (ordinal logistic), lda, qda
+library(nnet)                       # multinomial (baseline-category) logistic
+library(e1071)                      # svm, naiveBayes
+library(randomForest)
+library(gbm)
+library(rpart)
+library(mgcv)                       # ordinal GAM
+library(VGAM)                       # test of the proportional odds assumption
+theme_set(theme_minimal(base_size = 11))
+```
+
+## 1. Data
+
+Each row is one match, seen from Team A's point of view (the side
+StatsBomb lists as "home", as in our report). The response is ordered:
+Loss \< Draw \< Win.
+
+```{r data}
+tm <- read_csv("team_match_stats_ranked.csv", show_col_types = FALSE) %>%
+  mutate(result     = factor(result, levels = c("Loss", "Draw", "Win")),
+         match_date = as.Date(match_date),
+         log_ppda   = log(ppda))
+
+style_vars <- c("possession_share", "long_ball_pct", "log_ppda", "pressing_height",
+                "crosses_per100_ft", "npxg_per_shot", "aerial_win_pct")
+```
+
+### Team strength: log rank ratio
+
+FIFA rank is the quality control. Instead of the raw rank difference we
+use the **log rank ratio**:
+
+$$
+\text{lrr}_i = \log(\text{rank of Team B}) - \log(\text{rank of Team A}).
+$$
+
+A positive value means Team A is ranked higher. On the log scale the gap
+between ranks 1 and 5 counts as much as the gap between ranks 10 and 50,
+which matches how football works: the difference between the 1st and 5th
+best teams is larger than the difference between the 51st and 55th.
+
+```{r strength-check}
+base <- tm %>% filter(is_home) %>%
+  mutate(lrr = log(opponent_rank) - log(team_rank))
+
+tibble(`Strength measure` = c("Rank difference", "Log rank ratio"),
+       AIC = c(AIC(polr(result ~ rank_diff, data = base)),
+               AIC(polr(result ~ lrr, data = base)))) %>%
+  kable(digits = 1, caption = "Ordinal logistic fit with each strength measure (lower AIC is better).")
+```
+
+### Pre-match style profiles
+
+A team's style *in* a match partly reflects the score (a team that is
+behind keeps the ball and crosses more), so it cannot be used to predict
+that match. For prediction we describe each team by its **pre-match
+style profile**: the average of all its earlier matches in our data (any
+tournament), shrunk toward the overall mean with strength $m = 3$:
+
+$$
+\tilde{x}_{ij} = \frac{\sum_{t < i} x_{tj} + m\,\bar{x}_j}{n_i + m}.
+$$
+
+A team's first match therefore starts at the overall average. The model
+uses the difference between Team A's and Team B's profiles for six style
+variables.
+
+```{r profiles}
+make_profiles <- function(m = 3) {
+  overall <- colMeans(tm[style_vars], na.rm = TRUE)
+  tm %>%
+    arrange(match_date, match_id) %>%
+    group_by(team) %>%
+    mutate(across(all_of(style_vars), function(x) {
+      prior_sum <- lag(cumsum(replace_na(x, 0)), default = 0)
+      prior_n   <- lag(cumsum(!is.na(x)), default = 0)
+      (prior_sum + m * overall[cur_column()]) / (prior_n + m)
+    }, .names = "p_{.col}")) %>%
+    ungroup() %>%
+    dplyr::select(match_id, team, starts_with("p_"))
+}
+
+profiles <- make_profiles(3)
+
+d <- base %>%
+  left_join(profiles, by = c("match_id", "team")) %>%
+  left_join(rename_with(profiles, ~ sub("^p_", "o_", .x), starts_with("p_")),
+            by = c("match_id", "opponent" = "team")) %>%
+  mutate(d_poss   = p_possession_share  - o_possession_share,
+         d_long   = p_long_ball_pct     - o_long_ball_pct,
+         d_ppda   = p_log_ppda          - o_log_ppda,
+         d_height = p_pressing_height   - o_pressing_height,
+         d_cross  = p_crosses_per100_ft - o_crosses_per100_ft,
+         d_qual   = p_npxg_per_shot     - o_npxg_per_shot)
+
+pre_vars <- c("lrr", "d_poss", "d_long", "d_ppda", "d_height", "d_cross", "d_qual")
+
+cat("Matches:", nrow(d), "\n")
+d %>% count(result) %>% mutate(share = n / sum(n))
+```
+
+## 2. Baselines
+
+We compare every model with two simple rules: always predicting the most
+common result, and always picking the higher-ranked team. The second
+rule is a strong benchmark. It needs no fitting, but it only gives a
+pick, not probabilities, and it never predicts a draw.
+
+```{r baselines}
+majority_acc <- max(prop.table(table(d$result)))
+favorite_acc <- mean(ifelse(d$lrr > 0, "Win", "Loss") == d$result)
+
+tibble(Rule = c("Always predict the most common result (Win)",
+                "Higher-ranked team wins (never predicts a draw)"),
+       Accuracy = c(majority_acc, favorite_acc)) %>%
+  kable(digits = 3, caption = "Accuracy of two simple rules on all 314 matches.")
+```
+
+## 3. Models compared
+
+Every model is evaluated with **5 repeats of stratified 10-fold
+cross-validation**: each match is predicted by a model that never saw
+it, and every model uses exactly the same folds. We report:
+
+- **Accuracy:** share of matches where the most likely result was
+  correct.
+- **Decisive accuracy:** among matches that had a winner, how often the
+  model gave the eventual winner the higher win probability.
+- **Log loss** and **RPS** (ranked probability score): how good the
+  predicted probabilities are. Lower is better. RPS respects the order
+  Loss \< Draw \< Win.
+
+All models except the first use the strength measure plus the six
+pre-match style differences.
+
+```{r cv-helpers}
+# Scoring rules for an n x 3 probability matrix p (columns Loss, Draw, Win)
+log_loss  <- function(p, y) -mean(log(pmax(p[cbind(seq_along(y), as.integer(y))], 1e-12)))
+rps       <- function(p, y) {
+  obs <- outer(as.integer(y), 1:3, "<=") * 1
+  mean(rowSums((t(apply(p, 1, cumsum)) - obs)^2) / 2)
+}
+accuracy  <- function(p, y) mean(max.col(p, ties.method = "first") == as.integer(y))
+decisive  <- function(p, y) {
+  k <- y != "Draw"
+  mean(ifelse(p[k, 3] > p[k, 1], "Win", "Loss") == y[k])
+}
+
+f_pre <- reformulate(pre_vars, "result")
+lv    <- c("Loss", "Draw", "Win")
+
+# KNN with class proportions among the k nearest neighbours (standardized inputs)
+knn_probs <- function(train, test, k) {
+  X  <- scale(as.matrix(train[pre_vars]))
+  Xt <- scale(as.matrix(test[pre_vars]), attr(X, "scaled:center"), attr(X, "scaled:scale"))
+  t(apply(Xt, 1, function(z) {
+    nn <- order(colSums((t(X) - z)^2))[1:k]
+    as.numeric(table(factor(train$result[nn], levels = lv))) / k
+  }))
+}
+
+svm_probs <- function(train, test, ...) {
+  fit <- svm(f_pre, data = train, probability = TRUE, ...)
+  attr(predict(fit, test, probability = TRUE), "probabilities")[, lv]
+}
+
+# Each entry fits on `train` and returns class probabilities for `test`
+models <- list(
+  "Ordinal logistic (FIFA rank only)" = function(train, test)
+    predict(polr(result ~ lrr, data = train), test, type = "probs"),
+  "Ordinal logistic (rank + style)" = function(train, test)
+    predict(polr(f_pre, data = train), test, type = "probs"),
+  "Multinomial logistic" = function(train, test)
+    predict(nnet::multinom(f_pre, data = train, trace = FALSE), test, type = "probs"),
+  "LDA" = function(train, test) predict(lda(f_pre, data = train), test)$posterior,
+  "QDA" = function(train, test) predict(qda(f_pre, data = train), test)$posterior,
+  "Naive Bayes" = function(train, test)
+    predict(naiveBayes(f_pre, data = train), test, type = "raw"),
+  "KNN (k = 15)" = function(train, test) knn_probs(train, test, 15),
+  "KNN (k = 30)" = function(train, test) knn_probs(train, test, 30),
+  "KNN (k = 50)" = function(train, test) knn_probs(train, test, 50),
+  "Classification tree (pruned by CV)" = function(train, test) {
+    t  <- rpart(f_pre, data = train, cp = 0.005)
+    cp <- t$cptable[which.min(t$cptable[, "xerror"]), "CP"]
+    predict(prune(t, cp), test)
+  },
+  "Random forest" = function(train, test)
+    predict(randomForest(f_pre, data = train, ntree = 500, mtry = 2, nodesize = 10),
+            test, type = "prob"),
+  "Boosting" = function(train, test) {
+    g <- gbm(f_pre, data = train, distribution = "multinomial", n.trees = 300,
+             shrinkage = 0.01, interaction.depth = 1, bag.fraction = 0.7, verbose = FALSE)
+    predict(g, test, n.trees = 300, type = "response")[, , 1]
+  },
+  "SVM, linear (C = 0.01)" = function(train, test) svm_probs(train, test, kernel = "linear", cost = 0.01),
+  "SVM, linear (C = 0.1)"  = function(train, test) svm_probs(train, test, kernel = "linear", cost = 0.1),
+  "SVM, linear (C = 1)"    = function(train, test) svm_probs(train, test, kernel = "linear", cost = 1),
+  "SVM, radial (C = 1, gamma = 0.01)"  = function(train, test) svm_probs(train, test, kernel = "radial", cost = 1, gamma = 0.01),
+  "SVM, radial (C = 1, gamma = 0.1)"   = function(train, test) svm_probs(train, test, kernel = "radial", cost = 1, gamma = 0.1),
+  "SVM, radial (C = 10, gamma = 0.01)" = function(train, test) svm_probs(train, test, kernel = "radial", cost = 10, gamma = 0.01),
+  "Ordinal GAM (smooth terms)" = function(train, test) {
+    train$y <- as.integer(train$result)
+    g <- gam(y ~ s(lrr, k = 4) + s(d_poss, k = 4) + s(d_long, k = 4) + s(d_ppda, k = 4) +
+               s(d_height, k = 4) + s(d_cross, k = 4) + s(d_qual, k = 4),
+             family = ocat(R = 3), data = train, method = "REML", select = TRUE)
+    predict(g, test, type = "response")
+  }
+)
+```
+
+```{r cv-run}
+#| cache: true
+n_reps <- 5
+K      <- 10
+
+# Stratified folds, one set per repeat, shared by all models
+make_folds <- function(seed) {
+  set.seed(seed)
+  f <- integer(nrow(d))
+  for (l in lv) {
+    idx <- which(d$result == l)
+    f[idx] <- sample(rep(1:K, length.out = length(idx)))
+  }
+  f
+}
+fold_sets <- lapply(2026 + 1:n_reps, make_folds)
+
+cv_one <- function(fit_fun, folds) {
+  p <- matrix(NA_real_, nrow(d), 3)
+  for (k in 1:K) {
+    p[folds == k, ] <- as.matrix(fit_fun(d[folds != k, ], d[folds == k, ]))
+  }
+  p / rowSums(p)
+}
+
+cv_results <- imap_dfr(models, function(fit_fun, name) {
+  map_dfr(seq_along(fold_sets), function(r) {
+    p <- cv_one(fit_fun, fold_sets[[r]])
+    tibble(Model = name, rep = r,
+           accuracy = accuracy(p, d$result), decisive = decisive(p, d$result),
+           log_loss = log_loss(p, d$result), rps = rps(p, d$result))
+  })
+})
+```
+
+```{r cv-table}
+cv_summary <- cv_results %>%
+  group_by(Model) %>%
+  summarise(Accuracy = mean(accuracy), `Acc. SD` = sd(accuracy),
+            `Decisive acc.` = mean(decisive),
+            `Log loss` = mean(log_loss), RPS = mean(rps), .groups = "drop") %>%
+  arrange(`Log loss`)
+
+cv_summary %>%
+  kable(digits = 3, caption = "Cross-validated performance (5 x 10-fold), sorted by log loss. Acc. SD is the spread of accuracy across the 5 repeats.")
+```
+
+```{r fig-cv}
+#| fig-cap: "Cross-validated accuracy of every model (mean over 5 repeats, bars show plus or minus one SD). The dashed lines are the two simple rules. No model clearly beats the ordinal model that uses FIFA rank alone; all differences at the top are within noise."
+#| fig-height: 6
+cv_summary %>%
+  mutate(Model = fct_reorder(Model, Accuracy)) %>%
+  ggplot(aes(Accuracy, Model)) +
+  geom_vline(xintercept = favorite_acc, linetype = "dashed", color = "#4f81bd") +
+  geom_vline(xintercept = majority_acc, linetype = "dashed", color = "grey60") +
+  geom_errorbarh(aes(xmin = Accuracy - `Acc. SD`, xmax = Accuracy + `Acc. SD`), height = 0.3) +
+  geom_point(size = 2.5, color = "#c0504d") +
+  annotate("text", x = favorite_acc, y = 0.6, label = "Higher rank wins",
+           hjust = 1.05, size = 3, color = "#4f81bd") +
+  annotate("text", x = majority_acc, y = 0.6, label = "Always 'Win'",
+           hjust = -0.05, size = 3, color = "grey40") +
+  scale_x_continuous(limits = c(0.38, 0.57)) +
+  labs(x = "Cross-validated accuracy", y = NULL)
+```
+
+```{r best-numbers}
+best_simple <- cv_summary %>% filter(Model == "Ordinal logistic (FIFA rank only)")
+best_other  <- cv_summary %>% filter(Model != "Ordinal logistic (FIFA rank only)") %>%
+  slice_max(Accuracy, n = 1)
+```
+
+**Main finding.** The simplest model, an ordinal logistic regression
+with FIFA rank as its only predictor, has accuracy
+`r round(best_simple$Accuracy, 3)` and the best log loss and RPS of all
+`r nrow(cv_summary)` models. The highest accuracy of any other model is
+`r round(best_other$Accuracy, 3)` (`r best_other$Model`), a gap of
+`r round(100 * (best_other$Accuracy - best_simple$Accuracy), 1)`
+percentage points. That is well within sampling noise (see Section 4),
+it comes from picking the best of three values of $k$, and that model's
+probabilities are worse (higher log loss). No model clearly beats the
+simple "higher-ranked team wins" rule (`r round(favorite_acc, 3)`) on
+accuracy either. The models' advantage is that they also give calibrated
+probabilities for each result (Section 4), which the rule cannot. Adding
+pre-match style profiles, smooth terms, kernels or tree ensembles does
+not reliably improve out-of-sample predictions. The most flexible models
+(random forest, QDA, naive Bayes, KNN with small $k$) are clearly worse,
+which is the overfitting the bias-variance trade-off warns about with
+only 314 matches.
+
+**Why our earlier GAM scored 51%.** The ordinal GAM above scores
+`r round(cv_summary$Accuracy[cv_summary$Model == "Ordinal GAM (smooth terms)"], 3)`
+here. The main differences from the report's version are the log rank
+ratio instead of the raw rank difference, and style profiles built from
+all earlier matches rather than earlier matches in the same tournament.
+Its smooth style terms are shrunk toward zero, so it ends up close to
+the rank-only model.
+
+## 4. Why accuracy stops around 52%
+
+### Draws are almost never the most likely result
+
+```{r confusion}
+final_fit <- polr(result ~ lrr, data = d)
+
+p_oof <- cv_one(models[["Ordinal logistic (FIFA rank only)"]], fold_sets[[1]])
+pred  <- factor(lv[max.col(p_oof, ties.method = "first")], levels = lv)
+
+table(Predicted = pred, Actual = d$result) %>%
+  kable(caption = "Out-of-fold confusion matrix for the ordinal model with FIFA rank (one repeat).")
+```
+
+Even in an even match (for example, ranks 20 and 21 in the table in
+Section 5) the model gives a draw about 31%, while a win or a loss each
+gets 33-36%. So a draw is never the single most likely result, and every
+draw is counted as a miss. That caps accuracy:
+
+$$
+\text{Accuracy} \approx P(\text{not a draw}) \times P(\text{favorite wins} \mid \text{not a draw}).
+$$
+
+```{r ceiling}
+p_no_draw <- mean(d$result != "Draw")
+p_fav     <- best_simple$`Decisive acc.`
+
+tibble(Quantity = c("Share of matches that were not draws",
+                    "Favorite wins, among decisive matches (cross-validated)",
+                    "Product (approximate accuracy ceiling)",
+                    "Actual cross-validated accuracy"),
+       Value = c(p_no_draw, p_fav, p_no_draw * p_fav, best_simple$Accuracy)) %>%
+  kable(digits = 3, caption = "Accuracy is roughly the share of decisive matches times how often the favorite wins them.")
+```
+
+To push accuracy clearly higher, a model would have to predict draws
+correctly or pick upsets, and pre-match information does neither well.
+Two further checks:
+
+- **Sampling noise.** With 314 matches the standard error of an accuracy
+  near 0.52 is about $\sqrt{0.52 \times 0.48 / 314} \approx$
+  `r round(sqrt(0.52 * 0.48 / 314), 3)`. Differences of one or two
+  percentage points between models are noise.
+- **Upper bound from in-match data.** Even a model that knows how the
+  match was actually played (Section 6) only reaches about 56% accuracy.
+  Football results are genuinely noisy.
+
+Because accuracy is so limited, log loss, RPS and calibration are better
+ways to judge these models, and they are what a betting or risk-focused
+reader needs.
+
+### Calibration: are the probabilities trustworthy?
+
+```{r fig-calibration}
+#| fig-cap: "Calibration of the out-of-fold win probabilities from the ordinal model with FIFA rank. Points near the diagonal mean that when the model says, for example, 60%, Team A wins about 60% of the time. Labels are match counts."
+#| fig-height: 4
+tibble(p_win = p_oof[, 3], won = d$result == "Win") %>%
+  mutate(bin = cut(p_win, breaks = quantile(p_win, 0:5 / 5), include.lowest = TRUE)) %>%
+  group_by(bin) %>%
+  summarise(predicted = mean(p_win), observed = mean(won), n = n(), .groups = "drop") %>%
+  ggplot(aes(predicted, observed)) +
+  geom_abline(linetype = "dashed", color = "grey60") +
+  geom_point(size = 3, color = "#4f81bd") +
+  geom_text(aes(label = n), vjust = -1, size = 3) +
+  coord_equal(xlim = c(0, 1), ylim = c(0, 1)) +
+  labs(x = "Predicted probability that Team A wins", y = "Observed share of wins")
+```
+
+## 5. Recommended prediction model
+
+The recommended model is the **ordinal (cumulative logit) model with
+proportional odds**, from the multicategory logit lecture:
+
+$$
+\text{logit}\, P(Y_i \le j) = \alpha_j - \beta\, \text{lrr}_i, \qquad j = 1 \text{ (Loss)},\ 2 \text{ (Draw)}.
+$$
+
+It is the most accurate model we found, has the best probability scores,
+and has one coefficient that is easy to explain.
+
+```{r final-model}
+final_coef <- summary(final_fit)$coefficients
+beta  <- final_coef["lrr", "Value"]
+se    <- final_coef["lrr", "Std. Error"]
+
+tibble(Term = c("lrr (log rank ratio)", "Cut point Loss | Draw", "Cut point Draw | Win"),
+       Estimate = c(beta, final_fit$zeta),
+       `Std. Error` = c(se, final_coef[c("Loss|Draw", "Draw|Win"), "Std. Error"])) %>%
+  kable(digits = 3, caption = "Fitted ordinal logistic model on all 314 matches.")
+```
+
+**Interpretation.** Doubling the rank ratio in Team A's favor (for
+example, being ranked 10th against a team ranked 20th) multiplies the
+odds of a better result (win rather than draw or loss, or draw-or-win
+rather than loss) by $e^{\hat\beta \log 2}$ =
+`r round(exp(beta * log(2)), 2)`, with 95% confidence interval
+`r round(exp((beta - 1.96 * se) * log(2)), 2)` to
+`r round(exp((beta + 1.96 * se) * log(2)), 2)`.
+
+**Checking the proportional odds assumption.** The lecture notes suggest
+comparing the model with one that lets the effect differ for each
+cumulative logit:
+
+```{r po-test}
+d_ord <- d %>% mutate(result = factor(result, levels = lv, ordered = TRUE))
+po  <- vglm(result ~ lrr, cumulative(parallel = TRUE),  data = d_ord)
+npo <- vglm(result ~ lrr, cumulative(parallel = FALSE), data = d_ord)
+lr_stat <- as.numeric(2 * (logLik(npo) - logLik(po)))
+lr_df   <- df.residual(po) - df.residual(npo)
+
+tibble(`LR statistic` = lr_stat, df = lr_df,
+       `p-value` = pchisq(lr_stat, lr_df, lower.tail = FALSE)) %>%
+  kable(digits = 3, caption = "Likelihood-ratio test of proportional odds. A large p-value means the simpler proportional odds model fits adequately.")
+```
+
+**Example predictions.**
+
+```{r example-predictions}
+examples <- tibble(`Team A rank` = c(1, 5, 10, 20, 20, 50),
+                   `Team B rank` = c(10, 20, 20, 21, 10, 10)) %>%
+  mutate(lrr = log(`Team B rank`) - log(`Team A rank`))
+
+bind_cols(examples %>% dplyr::select(-lrr),
+          as_tibble(predict(final_fit, examples, type = "probs"))) %>%
+  kable(digits = 2, caption = "Predicted probabilities (Team A's point of view) for hypothetical matchups.")
+```
+
+## 6. Do tactics matter? (Inference for coaches)
+
+Prediction and inference are different goals. Pre-match style profiles
+did not improve prediction, but a coach still wants to know **which ways
+of playing go with better results once team quality is held fixed**. For
+that we use each team's style *in the match itself* and fit the same
+ordinal model with the FIFA rank control plus the in-match style
+differences. Each style difference is standardized, so every odds ratio
+is per one standard deviation.
+
+```{r inmatch-data}
+opp_style <- tm %>%
+  dplyr::select(match_id, team, all_of(style_vars)) %>%
+  rename_with(~ paste0("o_", .x), all_of(style_vars))
+
+im <- base %>%
+  left_join(opp_style, by = c("match_id", "opponent" = "team")) %>%
+  mutate(`Possession share`    = possession_share  - o_possession_share,
+         `Long-ball share`     = long_ball_pct     - o_long_ball_pct,
+         `Log PPDA`            = log_ppda          - o_log_ppda,
+         `Pressing height`     = pressing_height   - o_pressing_height,
+         `Crossing reliance`   = crosses_per100_ft - o_crosses_per100_ft,
+         `Chance quality`      = npxg_per_shot     - o_npxg_per_shot,
+         `Aerial duels won`    = aerial_win_pct    - o_aerial_win_pct) %>%
+  filter(!is.na(`Chance quality`))           # one match where a team had no shots
+
+im_vars <- c("Possession share", "Long-ball share", "Log PPDA", "Pressing height",
+             "Crossing reliance", "Chance quality", "Aerial duels won")
+im[im_vars] <- scale(im[im_vars])
+
+inmatch_fit <- polr(reformulate(c("lrr", sprintf("`%s`", im_vars)), "result"),
+                    data = im, Hess = TRUE)
+```
+
+```{r fig-odds-ratios}
+#| fig-cap: "Odds ratios (with 95% confidence intervals) from the in-match ordinal model, per one standard deviation of each style difference, holding FIFA rank fixed. Values above 1 go with better results for the team that does more of it. These are associations, not causal effects."
+#| fig-height: 4
+ci <- summary(inmatch_fit)$coefficients[c("lrr", sprintf("`%s`", im_vars)), ]
+tibble(Term = c("FIFA rank (log ratio)", im_vars),
+       est = ci[, "Value"], se = ci[, "Std. Error"]) %>%
+  mutate(OR = exp(est), lo = exp(est - 1.96 * se), hi = exp(est + 1.96 * se),
+         Term = fct_reorder(Term, OR)) %>%
+  ggplot(aes(OR, Term)) +
+  geom_vline(xintercept = 1, linetype = "dashed", color = "grey60") +
+  geom_errorbarh(aes(xmin = lo, xmax = hi), height = 0.25) +
+  geom_point(size = 2.5, color = "#c0504d") +
+  scale_x_log10() +
+  labs(x = "Odds ratio of a better result (log scale)", y = NULL)
+```
+
+```{r inmatch-table}
+tibble(Term = c("FIFA rank (log ratio)", im_vars),
+       `Odds ratio` = exp(ci[, "Value"]),
+       `95% CI lower` = exp(ci[, "Value"] - 1.96 * ci[, "Std. Error"]),
+       `95% CI upper` = exp(ci[, "Value"] + 1.96 * ci[, "Std. Error"]),
+       `z value` = ci[, "t value"]) %>%
+  kable(digits = 2, caption = "In-match ordinal model: odds ratios per one SD of each style difference (FIFA rank per one unit of the log ratio).")
+```
+
+**How to read this.** Chance quality (non-penalty xG per shot) has by
+far the strongest association: teams that create better chances than
+their opponent do much better, at the same FIFA rank. Some other signs
+reflect game state rather than a choice made before kickoff. Crossing
+reliance has a clear negative association: a team that is losing usually
+pushes the ball wide and crosses more as it chases the game. Possession
+also has an odds ratio below 1, but its confidence interval includes 1.
+The pressing and directness measures show no clear association once
+quality is held fixed. These in-match associations should be read as
+"how winning teams played", not as a recipe that causes wins.
+
+```{r inmatch-cv}
+#| cache: true
+# How much do in-match styles add to prediction? (same CV design, 5 repeats)
+cv_inmatch <- function(form) {
+  folds_im <- lapply(2026 + 1:n_reps, function(s) {
+    set.seed(s); f <- integer(nrow(im))
+    for (l in lv) { i <- which(im$result == l); f[i] <- sample(rep(1:K, length.out = length(i))) }
+    f
+  })
+  map_dfr(folds_im, function(f) {
+    p <- matrix(NA_real_, nrow(im), 3)
+    for (k in 1:K) p[f == k, ] <- predict(polr(form, data = im[f != k, ]), im[f == k, ], type = "probs")
+    tibble(Accuracy = accuracy(p, im$result), `Log loss` = log_loss(p, im$result))
+  }) %>% summarise(across(everything(), mean))
+}
+
+bind_rows(
+  cv_inmatch(result ~ lrr) %>% mutate(Model = "FIFA rank only"),
+  cv_inmatch(reformulate(c("lrr", sprintf("`%s`", setdiff(im_vars, "Chance quality"))), "result")) %>%
+    mutate(Model = "Rank + in-match tactics (without chance quality)"),
+  cv_inmatch(reformulate(c("lrr", sprintf("`%s`", im_vars)), "result")) %>%
+    mutate(Model = "Rank + in-match tactics + chance quality")
+) %>%
+  dplyr::select(Model, everything()) %>%
+  kable(digits = 3, caption = "Cross-validated accuracy when the model is allowed to know how the match was played. Even then, accuracy stays well below 60%.")
+```
+
+## 7. Summary for the report
+
+- Nineteen versions of the course's classification methods were compared
+  on the same folds. **No model meaningfully beat an ordinal logistic
+  model that uses only the FIFA rank ratio** (about 52.5% accuracy,
+  about 72% on decisive matches, best log loss and RPS). The best
+  accuracy of any model (KNN, k = 30, 53.6%) is within noise and has
+  worse probabilities. The simple model improves on our earlier GAM
+  (51%) mainly by using the log rank ratio.
+- **Accuracy is capped near 52-53%** because draws (27% of matches) are
+  never the most likely result and upsets are common. With 314 matches,
+  differences of 1-2 percentage points are within noise.
+- **Pre-match style profiles do not improve predictions**, for any
+  model. Flexible models (random forest, QDA, naive Bayes, KNN with
+  small k) are worse, a bias-variance lesson.
+- **For inference**, in-match tactics show which styles go with winning
+  at equal quality: chance quality (positive) and crossing reliance
+  (negative, partly game state). Pressing and directness show no clear
+  association. These are associations, not causal effects.
+- **For the betting audience**, the model's probabilities are well
+  calibrated, which matters more than raw accuracy when deciding how
+  much to stake.

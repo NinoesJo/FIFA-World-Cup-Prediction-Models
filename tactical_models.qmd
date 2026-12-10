@@ -1,0 +1,869 @@
+---
+title: "Tactical Models: Ordinal Logit, Ordinal GAM and SVM"
+subtitle: "STA 325 Final Project"
+format:
+  html:
+    toc: true
+    embed-resources: true
+    df-print: kable
+execute:
+  warning: false
+  message: false
+---
+
+## Purpose
+
+This document studies match results through a **tactical lens** with three models from the course:
+
+1.  **Ordinal logistic regression** (classification lecture, multicategory notes): the main inference model. Its odds ratios say how each tactic is associated with a better result.
+2.  **Ordinal GAM** (nonlinear lecture): the same ordinal structure, but each tactic enters through a smooth function, and unhelpful tactics can be shrunk out of the model.
+3.  **Support vector machine** (SVM lecture): a flexible classifier with linear and radial kernels, tuned by cross-validation, with class weights to make it pick more draws.
+
+All three use the same data: FIFA rank plus each team's tactics **while the score was level**, for the same matches. For each model we ask **which tactics matter**, compare the models **out of sample**, and check whether the three models **agree**.
+
+**Important:** the tactics are measured *during* the match, so this is an explanatory analysis (how teams that win play), not a pre-match forecast. For pre-match prediction, see `model_comparison.qmd`.
+
+**Files needed in this folder:** `team_match_stats_ranked.csv` (from `explore_statsbomb.qmd`). The first run also downloads the StatsBomb events again (about 4 minutes) and saves `team_match_tactics.csv`; later runs read that file.
+
+```{r setup}
+library(tidyverse)
+library(knitr)
+library(jsonlite)
+library(MASS, exclude = "select")   # polr: ordinal logistic regression
+library(mgcv)                       # ordinal GAM
+library(VGAM)                       # proportional odds test
+library(e1071)                      # support vector machines
+theme_set(theme_minimal(base_size = 11))
+model_colors <- c("Ordinal logit" = "#4f81bd", "Ordinal GAM" = "#9bbb59", "SVM (radial)" = "#c0504d")
+```
+
+## 1. Why game state matters
+
+A team's style *during* a match partly reflects the score. A team that falls behind keeps the ball, pushes forward and crosses more as it chases the game, while a team that leads often sits deeper. So "teams that crossed more lost more" may only mean "teams that were losing crossed more".
+
+To separate a team's plan from its reaction to the score, we recompute every tactic using **only the events played while the score was level**. While the score is level, neither team is chasing or protecting a lead, so the way each team plays is much closer to its intended approach.
+
+### New tactical features
+
+Each tactic is computed twice for every team in every match: over the full match (`full_`) and over level-score periods only (`lvl_`). StatsBomb's pitch is 120 x 80 units, and every event is recorded from the acting team's point of view (x = 0 is its own goal).
+
+| Feature | What it measures | How it is computed |
+|----|----|----|
+| `possession_share` | Control of the ball | Team passes / all passes |
+| `passes_per_poss` | Patient build-up | Team passes / number of team possessions |
+| `long_ball_pct` | Directness | Share of passes longer than 30 units |
+| `field_tilt` | Territorial control | Team's share of all final-third passes (x of 80 or more) |
+| `crosses_per100_ft` | Crossing reliance | Crosses per 100 final-third passes |
+| `ppda` | Pressing intensity | Opponent passes in its own 60% / our tackles, interceptions, fouls and challenges there (log scale; lower = more pressing) |
+| `pressing_height` | Where the team presses | Average x of the team's pressure events |
+| `counterpress_pct` | Counter-pressing | Share of pressures within 5 seconds of losing the ball (StatsBomb's `counterpress` flag) |
+| `def_line_height` | Height of the defensive block | Average x of tackles, interceptions, clearances, blocks and recoveries |
+| `high_regain_pct` | Winning the ball high | Share of ball recoveries and interceptions in the opponent's half |
+| `counter_shot_pct` | Counter-attacking | Share of non-penalty shots from counter-attacks |
+| `setpiece_xg_share` | Set-piece reliance | Share of non-penalty xG from possessions that start with a corner or an attacking-half free kick |
+| `npxg_per_shot` | Chance quality | Non-penalty xG per non-penalty shot |
+| `aerial_win_pct` | Aerial strength | Aerial duels won / all aerial duels |
+
+The running score is rebuilt from the events (scored shots plus own goals), and the score *before* each event decides whether that event was played while level.
+
+```{r build-tactics}
+base_url <- "https://raw.githubusercontent.com/statsbomb/open-data/master/data/"
+out_file <- "team_match_tactics.csv"
+
+col_or_na <- function(df, name) if (name %in% names(df)) df[[name]] else rep(NA, nrow(df))
+get_x <- function(loc) {
+  if (is.null(loc)) return(numeric(0))
+  vapply(loc, function(p) if (length(p) >= 1) as.numeric(p[1]) else NA_real_, numeric(1))
+}
+safe_div <- function(a, b) ifelse(b > 0, a / b, NA_real_)
+
+# Tactics for one team, given the events of one game-state subset (both teams)
+team_tactics <- function(ev, tm) {
+  us  <- ev[ev$team == tm, ]
+  opp <- ev[ev$team != tm, ]
+  passes   <- us$type == "Pass"
+  opp_pass <- opp$type == "Pass"
+  shots    <- us$type == "Shot" & !(us$shot_type %in% "Penalty")
+  press    <- us$type == "Pressure"
+  regains  <- us$type %in% c("Ball Recovery", "Interception")
+  def_act  <- (us$type == "Duel" & us$duel_type %in% "Tackle") |
+              us$type %in% c("Interception", "Clearance", "Block", "Ball Recovery")
+  ppda_act <- (us$type == "Duel" & us$duel_type %in% "Tackle") |
+              us$type %in% c("Interception", "Foul Committed", "Dribbled Past")
+  aer_won  <- sum(us$aerial_won)
+  aer_lost <- sum(us$type == "Duel" & us$duel_type %in% "Aerial Lost")
+  ft_us    <- sum(passes & us$x >= 80, na.rm = TRUE)
+  ft_opp   <- sum(opp_pass & opp$x >= 80, na.rm = TRUE)
+  n_poss   <- n_distinct(us$possession[us$possession_team == tm])
+  set_piece <- us$sp_poss          # shot came from a set-piece possession (see below)
+
+  tibble(
+    possession_share  = safe_div(sum(passes), sum(passes) + sum(opp_pass)),
+    passes_per_poss   = safe_div(sum(passes), n_poss),
+    long_ball_pct     = safe_div(sum(passes & us$pass_length > 30, na.rm = TRUE), sum(passes)),
+    field_tilt        = safe_div(ft_us, ft_us + ft_opp),
+    crosses_per100_ft = 100 * safe_div(sum(us$pass_cross %in% TRUE & us$x >= 80, na.rm = TRUE), ft_us),
+    ppda              = safe_div(sum(opp_pass & opp$x < 72, na.rm = TRUE),
+                                 sum(ppda_act & us$x >= 48, na.rm = TRUE)),
+    pressing_height   = mean(us$x[press], na.rm = TRUE),
+    counterpress_pct  = safe_div(sum(us$counterpress[press] %in% TRUE), sum(press)),
+    def_line_height   = mean(us$x[def_act], na.rm = TRUE),
+    high_regain_pct   = safe_div(sum(regains & us$x >= 60, na.rm = TRUE), sum(regains)),
+    counter_shot_pct  = safe_div(sum(shots & us$play_pattern %in% "From Counter"), sum(shots)),
+    setpiece_xg_share = safe_div(sum(us$xg[shots & set_piece], na.rm = TRUE),
+                                 sum(us$xg[shots], na.rm = TRUE)),
+    npxg_per_shot     = safe_div(sum(us$xg[shots], na.rm = TRUE), sum(shots)),
+    aerial_win_pct    = safe_div(aer_won, aer_won + aer_lost),
+    n_events          = nrow(us)
+  )
+}
+
+summarise_match_tactics <- function(match_id) {
+  raw <- fromJSON(paste0(base_url, "events/", match_id, ".json"), flatten = TRUE)
+  won_cols <- grep("aerial_won$", names(raw), value = TRUE)
+  aerial_won <- if (length(won_cols)) rowSums(sapply(won_cols, function(n) raw[[n]] %in% TRUE)) > 0 else rep(FALSE, nrow(raw))
+
+  ev <- data.frame(
+    index = raw$index, period = raw$period, minute = raw$minute,
+    team = raw$team.name, type = raw$type.name,
+    possession = raw$possession, possession_team = raw$possession_team.name,
+    play_pattern = raw$play_pattern.name,
+    x = get_x(raw$location),
+    pass_length = col_or_na(raw, "pass.length"), pass_cross = col_or_na(raw, "pass.cross"),
+    duel_type = col_or_na(raw, "duel.type.name"), shot_type = col_or_na(raw, "shot.type.name"),
+    shot_outcome = col_or_na(raw, "shot.outcome.name"), xg = col_or_na(raw, "shot.statsbomb_xg"),
+    counterpress = col_or_na(raw, "counterpress"), aerial_won = aerial_won,
+    pass_type = col_or_na(raw, "pass.type.name")
+  ) %>% filter(period < 5) %>% arrange(index)
+
+  # Set-piece possession: it contains a corner, or a free kick taken in the
+  # attacking half (x >= 60), by the team in possession. Free kicks in a team's
+  # own half are routine restarts, not set-piece chances.
+  sp_ids <- unique(ev$possession[ev$type == "Pass" & ev$team == ev$possession_team &
+                                 (ev$pass_type %in% "Corner" |
+                                  (ev$pass_type %in% "Free Kick" & ev$x >= 60))])
+  ev$sp_poss <- ev$possession %in% sp_ids | ev$shot_type %in% c("Free Kick", "Corner")
+
+  teams <- unique(ev$team[!is.na(ev$team)])
+  teams <- teams[1:2]
+
+  # Running score: a goal is a scored shot or an "Own Goal For" (credited to the beneficiary)
+  goal_team <- ifelse(ev$type == "Shot" & ev$shot_outcome %in% "Goal", ev$team,
+                      ifelse(ev$type == "Own Goal For", ev$team, NA))
+  g1 <- cumsum(goal_team %in% teams[1]); g2 <- cumsum(goal_team %in% teams[2])
+  # Score BEFORE each event (so the scoring event itself belongs to the earlier state)
+  before1 <- g1 - (goal_team %in% teams[1]); before2 <- g2 - (goal_team %in% teams[2])
+  ev$level <- before1 == before2
+
+  final_goals <- c(tail(g1, 1), tail(g2, 1))
+  minutes_total <- max(ev$minute) + 1
+  # Approximate minutes played while level: minutes covered by level-state events
+  lvl_minutes <- length(unique(paste(ev$period, ev$minute)[ev$level]))
+
+  bind_rows(lapply(1:2, function(k) {
+    tm <- teams[k]
+    full <- team_tactics(ev, tm)
+    lvl  <- team_tactics(ev[ev$level, ], tm)
+    bind_cols(
+      tibble(match_id = match_id, team = tm, goals_rebuilt = final_goals[k],
+             minutes_total = minutes_total, level_minutes = lvl_minutes),
+      rename_with(full, ~ paste0("full_", .x)),
+      rename_with(lvl,  ~ paste0("lvl_", .x))
+    )
+  }))
+}
+
+if (!file.exists(out_file)) {
+  competitions <- fromJSON(paste0(base_url, "competitions.json"))
+  intl <- competitions %>%
+    filter(competition_international == TRUE, competition_gender == "male", season_name >= "2018")
+  match_ids <- unlist(lapply(seq_len(nrow(intl)), function(i)
+    fromJSON(paste0(base_url, "matches/", intl$competition_id[i], "/", intl$season_id[i], ".json"))$match_id))
+
+  out <- vector("list", length(match_ids))
+  for (i in seq_along(match_ids)) {
+    out[[i]] <- tryCatch(summarise_match_tactics(match_ids[i]),
+                         error = function(e) { message("Failed ", match_ids[i], ": ", conditionMessage(e)); NULL })
+    if (i %% 50 == 0) message(i, " of ", length(match_ids), " matches done")
+  }
+  tactics <- bind_rows(out)
+  write.csv(tactics, out_file, row.names = FALSE)
+}
+```
+
+```{r load}
+tac <- read_csv("team_match_tactics.csv", show_col_types = FALSE) %>%
+  mutate(across(ends_with("ppda"), log))        # PPDA is right-skewed, so use log PPDA
+
+tm <- read_csv("team_match_stats_ranked.csv", show_col_types = FALSE) %>%
+  mutate(result     = factor(result, levels = c("Loss", "Draw", "Win")),
+         match_date = as.Date(match_date))
+
+# Check: the score rebuilt from the events matches the official score for every team
+check <- inner_join(tm %>% dplyr::select(match_id, team, goals_for), tac,
+                    by = c("match_id", "team"))
+cat("Team-matches:", nrow(check), "| rebuilt score differs from official score:",
+    sum(check$goals_for != check$goals_rebuilt), "\n")
+```
+
+### How much of each match is played level?
+
+```{r fig-level}
+#| fig-cap: "Minutes played while the score was level, per match. Matches with an early goal have little level-score play, so their level-score tactics are noisy. We keep matches with at least 20 level minutes (dashed line)."
+#| fig-height: 3
+match_level <- tac %>% distinct(match_id, level_minutes, minutes_total)
+min_level <- 20
+
+ggplot(match_level, aes(level_minutes)) +
+  geom_histogram(binwidth = 5, fill = "#4f81bd", color = "white") +
+  geom_vline(xintercept = min_level, linetype = "dashed") +
+  labs(x = "Minutes played with the score level", y = "Matches")
+
+cat("Matches with at least", min_level, "level minutes:",
+    sum(match_level$level_minutes >= min_level), "of", nrow(match_level), "\n")
+```
+
+## 2. Tactical dimensions with principal components
+
+Many tactics measure the same underlying behavior. A team that keeps the ball also plays in the opponent's half, holds a high line and wins the ball high up.
+
+```{r fig-corr}
+#| fig-cap: "Correlations among the level-score tactics (team-matches with at least 20 level minutes). The large block of strong correlations means these variables cannot all enter one regression without unstable coefficients."
+#| fig-height: 5.5
+block <- c("possession_share", "passes_per_poss", "long_ball_pct", "field_tilt", "ppda",
+           "pressing_height", "counterpress_pct", "def_line_height", "high_regain_pct")
+other <- c("crosses_per100_ft", "counter_shot_pct", "setpiece_xg_share",
+           "npxg_per_shot", "aerial_win_pct")
+
+keep <- tac %>% filter(level_minutes >= min_level)
+cm <- cor(keep[paste0("lvl_", c(block, other))], use = "pairwise.complete.obs")
+dimnames(cm) <- list(c(block, other), c(block, other))
+
+as.data.frame(as.table(cm)) %>%
+  ggplot(aes(Var1, Var2, fill = Freq)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = sprintf("%.1f", Freq)), size = 2.4) +
+  scale_fill_gradient2(low = "#c0504d", mid = "white", high = "#4f81bd", limits = c(-1, 1), name = "r") +
+  labs(x = NULL, y = NULL) +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 8),
+        axis.text.y = element_text(size = 8))
+```
+
+Following the dimension-reduction idea from the model selection lecture (principal components regression), we summarize the nine correlated tactics with **principal components** and keep the five distinct tactics as they are. The components are fit on the level-score data and also applied to the full-match data, so both use the same definitions.
+
+```{r pca}
+Xb <- keep[paste0("lvl_", block)]
+names(Xb) <- block
+ok <- complete.cases(Xb)
+pca <- prcomp(Xb[ok, ], scale. = TRUE)
+
+# Orient the components so that higher = more possession (PC1) and
+# higher = more passes per possession (PC2)
+s1 <- sign(pca$rotation["possession_share", 1])
+s2 <- sign(pca$rotation["passes_per_poss", 2])
+
+tibble(Component = paste0("PC", 1:5),
+       `Variance explained` = summary(pca)$importance[2, 1:5],
+       Cumulative = summary(pca)$importance[3, 1:5]) %>%
+  kable(digits = 3, caption = "Share of the variance in the nine correlated tactics explained by each principal component.")
+
+tibble(Tactic = block,
+       `PC1: Dominance` = s1 * pca$rotation[, 1],
+       `PC2: Patient build-up` = s2 * pca$rotation[, 2]) %>%
+  kable(digits = 2, caption = "Loadings of the first two components (signs oriented for interpretation).")
+```
+
+The first two components have clear football meanings:
+
+- **PC1, Dominance:** more possession, more of the play in the final third, a higher defensive line, higher pressing and more ball wins in the opponent's half.
+- **PC2, Patient build-up:** more passes per possession and fewer long balls, together with a less aggressive press (higher PPDA). Negative values mean a direct, high-tempo style.
+
+Together they explain about 70% of the variation in the nine tactics.
+
+```{r scores}
+# Scores for every team-match, for a given game state ("lvl" or "full")
+pc_scores <- function(state) {
+  X <- tac[paste0(state, "_", block)]
+  names(X) <- block
+  sc <- predict(pca, newdata = X)
+  tibble(match_id = tac$match_id, team = tac$team,
+         dominance = s1 * sc[, 1], patience = s2 * sc[, 2]) %>%
+    bind_cols(tac[paste0(state, "_", other)] %>% rename_with(~ sub(paste0("^", state, "_"), "", .x)))
+}
+
+tactic_vars <- c("dominance", "patience", other)
+tactic_labels <- c(lrr = "FIFA rank (log ratio)",
+                   dominance = "Dominance (PC1)", patience = "Patient build-up (PC2)",
+                   crosses_per100_ft = "Crossing reliance", counter_shot_pct = "Counter-attack shots",
+                   setpiece_xg_share = "Set-piece xG share", npxg_per_shot = "Chance quality",
+                   aerial_win_pct = "Aerial duels won")
+
+# One row per match from Team A's view, with standardized tactic differences (A minus B)
+match_data <- function(state, min_minutes = min_level) {
+  sc <- pc_scores(state)
+  d <- tm %>%
+    filter(is_home) %>%
+    mutate(lrr = log(opponent_rank) - log(team_rank)) %>%
+    dplyr::select(match_id, tournament, stage, team, opponent, result, lrr) %>%
+    inner_join(match_level %>% dplyr::select(match_id, level_minutes), by = "match_id") %>%
+    filter(level_minutes >= min_minutes) %>%
+    inner_join(sc, by = c("match_id", "team")) %>%
+    inner_join(sc %>% rename_with(~ paste0("o_", .x), all_of(tactic_vars)),
+               by = c("match_id", "opponent" = "team"))
+  for (v in tactic_vars) d[[paste0("d_", v)]] <- d[[v]] - d[[paste0("o_", v)]]
+  d <- d[complete.cases(d[paste0("d_", tactic_vars)]), ]
+  d[paste0("d_", tactic_vars)] <- scale(d[paste0("d_", tactic_vars)])
+  d
+}
+```
+
+## 3. Model 1: Ordinal logistic regression
+
+The result has a natural order (Loss \< Draw \< Win), so we use a cumulative logit (proportional odds) model with the FIFA rank control and the standardized differences between the two teams' level-score tactics:
+
+$$
+\text{logit}\, P(Y_i \le j) = \alpha_j - \Big(\beta_0\, \text{lrr}_i + \sum_{k} \beta_k\, \Delta z_{ik}\Big),
+\qquad j = \text{Loss}, \text{Draw},
+$$
+
+where $\Delta z_{ik}$ is Team A's minus Team B's value of tactic $k$, standardized to standard deviation 1. $e^{\beta_k}$ is the odds ratio of a better result (win rather than draw or loss, or draw-or-win rather than loss) when Team A is one standard deviation further ahead of Team B on tactic $k$, at the same rank gap.
+
+```{r main-model}
+d_lvl  <- match_data("lvl")
+d_full <- match_data("full") %>% filter(match_id %in% d_lvl$match_id)   # same matches
+
+model_terms <- c("lrr", paste0("d_", tactic_vars))
+f_main <- reformulate(model_terms, "result")
+
+fit_lvl  <- polr(f_main, data = d_lvl,  Hess = TRUE)
+fit_full <- polr(f_main, data = d_full, Hess = TRUE)
+
+or_table <- function(fit, label) {
+  co <- summary(fit)$coefficients[model_terms, ]
+  tibble(term = sub("^d_", "", model_terms), est = co[, "Value"], se = co[, "Std. Error"]) %>%
+    mutate(Model = label, OR = exp(est), lo = exp(est - 1.96 * se), hi = exp(est + 1.96 * se),
+           z = est / se, p = 2 * pnorm(-abs(z)), Term = tactic_labels[term])
+}
+ors <- bind_rows(or_table(fit_lvl, "Level score only"), or_table(fit_full, "Full match"))
+
+cat("Matches in the model:", nrow(d_lvl), "\n")
+ors %>%
+  filter(Model == "Level score only") %>%
+  dplyr::select(Term, `Odds ratio` = OR, `95% CI lower` = lo, `95% CI upper` = hi, z, `p-value` = p) %>%
+  kable(digits = 3, caption = "Ordinal logistic regression on level-score tactics. Odds ratios are per one SD of the tactic difference (FIFA rank per one unit of the log rank ratio).")
+```
+
+```{r fig-game-state}
+#| fig-cap: "Odds ratios (95% CI) for the same model fit on full-match tactics (grey) and on level-score tactics only (blue), for the same matches. Differences between the two show how much the full-match estimates were driven by game state."
+#| fig-height: 4.5
+ors %>%
+  mutate(Term = fct_rev(factor(Term, levels = tactic_labels))) %>%
+  ggplot(aes(OR, Term, color = Model)) +
+  geom_vline(xintercept = 1, linetype = "dashed", color = "grey50") +
+  geom_errorbarh(aes(xmin = lo, xmax = hi), height = 0.3, position = position_dodge(width = 0.6)) +
+  geom_point(size = 2.3, position = position_dodge(width = 0.6)) +
+  scale_x_log10() +
+  scale_color_manual(values = c("Full match" = "grey55", "Level score only" = "#4f81bd")) +
+  labs(x = "Odds ratio of a better result (log scale)", y = NULL, color = NULL) +
+  theme(legend.position = "bottom")
+```
+
+```{r key-numbers}
+get_or <- function(model, term) ors %>% filter(Model == model, term == !!term)
+dom_lvl    <- get_or("Level score only", "dominance")
+qual_lvl   <- get_or("Level score only", "npxg_per_shot")
+cross_full <- get_or("Full match", "crosses_per100_ft")
+cross_lvl  <- get_or("Level score only", "crosses_per100_ft")
+dom_full   <- get_or("Full match", "dominance")
+```
+
+**What the model says.**
+
+- **Dominance while the score is level** has the strongest tactical association. At the same rank gap, being one SD more dominant than the opponent multiplies the odds of a better result by `r round(dom_lvl$OR, 2)` (95% CI `r round(dom_lvl$lo, 2)` to `r round(dom_lvl$hi, 2)`).
+- **Game state hid this effect.** Over the full match, dominance shows no clear effect (odds ratio `r round(dom_full$OR, 2)`, 95% CI `r round(dom_full$lo, 2)` to `r round(dom_full$hi, 2)`), because teams that fall behind take over the ball while chasing the game.
+- **Chance quality** also matters: odds ratio `r sprintf("%.2f", qual_lvl$OR)` per SD (95% CI `r round(qual_lvl$lo, 2)` to `r round(qual_lvl$hi, 2)`).
+- **Crossing** looks harmful over the full match (odds ratio `r round(cross_full$OR, 2)`), but not when only level-score play is used (`r round(cross_lvl$OR, 2)`). The full-match result was game state: teams that are behind cross more.
+- **Patient build-up, counter-attacking, set-piece reliance and aerial strength** show no clear association with results once quality and game state are accounted for.
+
+### Checks on the ordinal model
+
+**Different cut-offs for level-score minutes.** The main result should not depend on the 20-minute rule.
+
+```{r sensitivity}
+map_dfr(c(10, 20, 30), function(mm) {
+  dd  <- match_data("lvl", mm)
+  fit <- polr(f_main, data = dd, Hess = TRUE)
+  co  <- summary(fit)$coefficients
+  tibble(`Minimum level minutes` = mm, Matches = nrow(dd),
+         `Dominance OR` = exp(co["d_dominance", "Value"]),
+         `Dominance z` = co["d_dominance", "t value"],
+         `Chance quality OR` = exp(co["d_npxg_per_shot", "Value"]),
+         `Chance quality z` = co["d_npxg_per_shot", "t value"])
+}) %>%
+  kable(digits = 2, caption = "Main results for different minimum amounts of level-score play.")
+```
+
+**Proportional odds assumption.** As in the lecture notes, we compare the model with one that lets an effect differ between the two cumulative logits. A model that frees every term at once does not fit here (its cumulative probabilities cross, which the notes warn about), so we free **one term at a time** and run a likelihood-ratio test for each.
+
+```{r po-test}
+d_ord <- d_lvl %>% mutate(result = factor(result, levels = c("Loss", "Draw", "Win"), ordered = TRUE))
+po <- vglm(f_main, cumulative(parallel = TRUE), data = d_ord)
+
+po_tests <- map_dfr(model_terms, function(v) {
+  npo <- tryCatch(vglm(f_main, cumulative(parallel = as.formula(paste("FALSE ~", v))), data = d_ord),
+                  error = function(e) NULL)
+  if (is.null(npo)) return(tibble(Term = tactic_labels[sub("^d_", "", v)], `LR statistic` = NA, `p-value` = NA))
+  lr <- as.numeric(2 * (logLik(npo) - logLik(po)))
+  tibble(Term = tactic_labels[sub("^d_", "", v)], `LR statistic` = lr,
+         `p-value` = pchisq(lr, df.residual(po) - df.residual(npo), lower.tail = FALSE))
+})
+po_tests %>%
+  kable(digits = 3, caption = "Likelihood-ratio tests of proportional odds, freeing one term at a time (1 df each). Small p-values flag terms whose effect differs between 'loss vs. better' and 'win vs. worse'.")
+```
+
+The proportional odds assumption is not rejected for any term that could be tested (smallest p-value `r round(min(po_tests$"p-value", na.rm = TRUE), 2)`). For `r paste(po_tests$Term[is.na(po_tests$"p-value")], collapse = ", ")` the freed model could not be fit, so that term is left untested.
+
+**Matchup interactions.** Does a style work differently depending on the opponent? We test two matchups from our proposal: patient build-up against a dominant (high-pressing, high-line) opponent, and crossing against an opponent that is strong in the air.
+
+```{r interactions}
+fit_int <- polr(update(f_main, . ~ . + patience:o_dominance + crosses_per100_ft:o_aerial_win_pct),
+                data = d_lvl, Hess = TRUE)
+int_test <- anova(fit_lvl, fit_int)
+int_test %>%
+  as_tibble() %>%
+  dplyr::select(Model, `Resid. df`, `Resid. Dev`, `LR stat.`, `Pr(Chi)`) %>%
+  kable(digits = 3, caption = "Likelihood-ratio test for adding the two matchup interactions.")
+```
+
+The interactions give p = `r round(int_test$"Pr(Chi)"[2], 3)`: weak evidence that is not significant at the 5% level.
+
+**What this means for a coach.**
+
+```{r whatif}
+scenario <- tibble(lrr = 0, d_dominance = c(-1, 0, 1), d_patience = 0, d_crosses_per100_ft = 0,
+                   d_counter_shot_pct = 0, d_setpiece_xg_share = 0, d_npxg_per_shot = 0,
+                   d_aerial_win_pct = 0)
+
+bind_cols(tibble(`Team A while level` = c("1 SD less dominant than the opponent",
+                                          "Equally dominant", "1 SD more dominant")),
+          as_tibble(predict(fit_lvl, scenario, type = "probs"))) %>%
+  kable(digits = 2, caption = "Ordinal model: predicted result probabilities for two equally ranked teams, varying only how dominant Team A is while the score is level.")
+```
+
+## 4. Model 2: Ordinal GAM
+
+The ordinal logit assumes each tactic has a **straight-line** effect on the log-odds. A generalized additive model relaxes this. It keeps the same ordinal structure but replaces each $\beta_k \Delta z_{ik}$ with a smooth function $f_k(\Delta z_{ik})$:
+
+$$
+\text{logit}\, P(Y_i \le j) = \theta_j - \Big(\beta_0\, \text{lrr}_i + \sum_{k} f_k(\Delta z_{ik})\Big).
+$$
+
+Each $f_k$ is a penalized regression spline (5 basis functions), fit with `mgcv::gam(family = ocat(R = 3))`. Two parts of the fit matter for interpretation:
+
+- **Effective degrees of freedom (edf):** edf near 1 means the smooth is close to a straight line; larger values mean more curvature.
+- **`select = TRUE`:** adds an extra penalty that can shrink a whole smooth to zero (edf near 0). It works like the lasso from the model selection lecture, but for entire smooth functions, so the GAM also chooses which tactics to keep.
+
+```{r gam}
+d_gam <- d_lvl %>% mutate(y = as.integer(result))   # 1 = Loss, 2 = Draw, 3 = Win
+f_gam <- y ~ lrr + s(d_dominance, k = 5) + s(d_patience, k = 5) + s(d_crosses_per100_ft, k = 5) +
+  s(d_counter_shot_pct, k = 5) + s(d_setpiece_xg_share, k = 5) + s(d_npxg_per_shot, k = 5) +
+  s(d_aerial_win_pct, k = 5)
+fit_gam <- gam(f_gam, family = ocat(R = 3), data = d_gam, method = "REML", select = TRUE)
+
+gam_s <- summary(fit_gam)$s.table %>%
+  as.data.frame() %>%
+  rownames_to_column("smooth") %>%
+  mutate(term = sub("^s\\(d_(.*)\\)$", "\\1", smooth), Term = tactic_labels[term])
+gam_s %>%
+  dplyr::select(Term, edf, `Chi-square` = Chi.sq, `p-value` = `p-value`) %>%
+  kable(digits = 3, caption = "Smooth terms of the ordinal GAM with select = TRUE. An edf near 0 means the tactic was dropped; near 1 means a linear effect.")
+
+cat("FIFA rank (linear term): estimate", round(summary(fit_gam)$p.table["lrr", 1], 3),
+    "| p-value", round(summary(fit_gam)$p.table["lrr", 4], 3), "\n")
+cat("AIC: ordinal logit", round(AIC(fit_lvl), 1), "| ordinal GAM", round(AIC(fit_gam), 1), "\n")
+```
+
+```{r fig-gam}
+#| fig-cap: "The two smooths the GAM keeps: dominance and chance quality (standardized differences, Team A minus Team B), on the latent scale with 95% bands. Higher values mean a better result is more likely."
+#| fig-height: 3.5
+kept <- which(gam_s$edf > 0.5)
+par(mfrow = c(1, length(kept)))
+for (i in kept) plot(fit_gam, select = i, shade = TRUE,
+                     xlab = paste(gam_s$Term[i], "difference (SD)"), ylab = "Effect on latent scale")
+```
+
+```{r gam-numbers}
+gam_dom  <- gam_s %>% filter(term == "dominance")
+gam_qual <- gam_s %>% filter(term == "npxg_per_shot")
+n_dropped <- sum(gam_s$edf < 0.01)
+```
+
+**What the GAM says.**
+
+- **It selects the same two tactics.** The extra penalty shrinks `r n_dropped` of the 7 tactical smooths to essentially zero and keeps only **dominance** (edf `r round(gam_dom$edf, 2)`, p `r format.pval(gam_dom$"p-value", digits = 2)`) and **chance quality** (edf `r round(gam_qual$edf, 2)`, p `r format.pval(gam_qual$"p-value", digits = 2)`), the same two that were significant in the ordinal logit.
+- **The effects are close to linear.** An edf of about 1.8 means the curves bend only slightly. Both effects rise over the range where most matches lie and only flatten at the extremes, where there are few matches and the bands are wide. The straight-line odds ratios of the ordinal logit are a fair summary.
+- **The GAM has the lower AIC** (`r round(AIC(fit_gam), 1)` vs. `r round(AIC(fit_lvl), 1)`), mostly because it drops the five tactics that add noise rather than because of the curvature.
+
+## 5. Model 3: Support vector machine
+
+An SVM looks for the boundary between classes with the **widest margin**, allowing some points on the wrong side at a price set by the cost $C$:
+
+- **Linear kernel:** the boundary is a flat hyperplane, so each feature gets one weight, similar to a regression coefficient.
+- **Radial kernel:** $K(x, x') = \exp(-\gamma \lVert x - x' \rVert^2)$ allows curved boundaries, and $\gamma$ controls how local they are.
+- **Three classes:** `e1071::svm` fits one SVM per pair of classes (Loss vs. Draw, Loss vs. Win, Draw vs. Win) and takes a vote. With `probability = TRUE` it also returns class probabilities (Platt scaling), which we need for log loss.
+
+The SVM uses the same eight features as the ordinal models (`svm` standardizes them internally). We choose $C$ and $\gamma$ by 10-fold cross-validation with `tune()`.
+
+```{r svm-tune}
+set.seed(325)
+tune_lin <- tune(svm, f_main, data = d_lvl, kernel = "linear",
+                 ranges = list(cost = c(0.01, 0.1, 1, 10)))
+tune_rad <- tune(svm, f_main, data = d_lvl, kernel = "radial",
+                 ranges = list(cost = c(0.5, 1, 5, 10), gamma = c(0.01, 0.05, 0.1, 0.5)))
+
+tibble(Kernel = c("Linear", "Radial"),
+       Cost = c(tune_lin$best.parameters$cost, tune_rad$best.parameters$cost),
+       Gamma = c(NA, tune_rad$best.parameters$gamma),
+       `CV error rate` = c(tune_lin$best.performance, tune_rad$best.performance)) %>%
+  kable(digits = 3, caption = "Tuning parameters chosen by 10-fold cross-validation (misclassification rate).")
+
+svm_rad <- svm(f_main, data = d_lvl, kernel = "radial", cost = tune_rad$best.parameters$cost,
+               gamma = tune_rad$best.parameters$gamma, probability = TRUE)
+```
+
+```{r fig-svm-tune}
+#| fig-cap: "Cross-validated error of the radial SVM over the tuning grid. Large gamma or large cost (more flexible boundaries) overfit; the lowest error uses a small cost and a moderate gamma."
+#| fig-height: 3
+tune_rad$performances %>%
+  ggplot(aes(factor(gamma), factor(cost), fill = error)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = sprintf("%.3f", error)), size = 3) +
+  scale_fill_gradient(low = "#4f81bd", high = "white", name = "CV error") +
+  labs(x = "gamma", y = "cost")
+```
+
+### Interpreting the SVM: weights of a linear SVM for Win vs. Loss
+
+A radial SVM has no coefficients. To read an SVM directly, we fit a **linear SVM to the decisive matches only** (Win vs. Loss). Its boundary is $w^\top x + b = 0$, and since the features are standardized, the size of each weight shows how strongly that feature pushes a match toward a win.
+
+```{r svm-weights}
+d_dec <- d_lvl %>% filter(result != "Draw") %>% mutate(result = droplevels(result))
+set.seed(325)
+tune_dec <- tune(svm, f_main, data = d_dec, kernel = "linear", ranges = list(cost = c(0.01, 0.1, 1, 10)))
+svm_dec  <- svm(f_main, data = d_dec, kernel = "linear", cost = tune_dec$best.parameters$cost)
+
+# w = sum of (alpha_i * y_i) * support vector_i. e1071 gives a positive decision value to
+# the first class in svm_dec$labels, so orient the weights to point toward "Win".
+w <- drop(t(svm_dec$coefs) %*% svm_dec$SV)
+if (levels(d_dec$result)[svm_dec$labels[1]] != "Win") w <- -w
+svm_w <- tibble(term = sub("^d_", "", names(w)), weight = w, Term = tactic_labels[term])
+
+svm_w %>%
+  arrange(desc(abs(weight))) %>%
+  dplyr::select(Term, `Weight toward Win` = weight) %>%
+  kable(digits = 3, caption = paste0("Linear SVM weights for Win vs. Loss (", nrow(d_dec),
+                                     " decisive matches, cost = ", tune_dec$best.parameters$cost,
+                                     "). Features are standardized, so weights are comparable."))
+```
+
+The linear SVM tells the same story as the ordinal logit: **dominance** has the largest weight, followed by **FIFA rank** and **chance quality**, while the other five tactics have weights close to zero.
+
+## 6. Out-of-sample comparison
+
+All models are compared with the same **3 repeats of stratified 10-fold cross-validation**. SVM tuning is done *inside* each training fold (nested CV), so the test fold never influences the choice of $C$ and $\gamma$. The ordinal logit with FIFA rank only is the baseline, fit to the same matches.
+
+We report:
+
+- **Accuracy** and **balanced accuracy** (the mean of the recall for Loss, Draw and Win, which rewards getting draws right).
+- **Log loss** (lower is better), which judges the predicted probabilities, not only the predicted class.
+- **Draws predicted** and **draw recall** (share of actual draws predicted as draws).
+
+```{r cv}
+lv <- c("Loss", "Draw", "Win")
+gam_cv_formula <- f_gam
+
+fit_predict <- list(
+  "Ordinal logit (rank only)" = function(tr, te) predict(polr(result ~ lrr, data = tr), te, type = "probs"),
+  "Ordinal logit" = function(tr, te) predict(polr(f_main, data = tr), te, type = "probs"),
+  "Ordinal GAM" = function(tr, te) {
+    g <- gam(gam_cv_formula, family = ocat(R = 3), data = tr %>% mutate(y = as.integer(result)),
+             method = "REML", select = TRUE)
+    predict(g, te, type = "response")
+  },
+  "SVM (linear)" = function(tr, te) {
+    tu <- tune(svm, f_main, data = tr, kernel = "linear", ranges = list(cost = c(0.01, 0.1, 1)),
+               tunecontrol = tune.control(cross = 5))
+    s <- svm(f_main, data = tr, kernel = "linear", cost = tu$best.parameters$cost, probability = TRUE)
+    attr(predict(s, te, probability = TRUE), "probabilities")[, lv]
+  },
+  "SVM (radial)" = function(tr, te) {
+    tu <- tune(svm, f_main, data = tr, kernel = "radial",
+               ranges = list(cost = c(0.5, 1, 5), gamma = c(0.01, 0.05, 0.1)),
+               tunecontrol = tune.control(cross = 5))
+    s <- svm(f_main, data = tr, kernel = "radial", cost = tu$best.parameters$cost,
+             gamma = tu$best.parameters$gamma, probability = TRUE)
+    attr(predict(s, te, probability = TRUE), "probabilities")[, lv]
+  }
+)
+
+log_loss <- function(P, y) -mean(log(pmax(P[cbind(seq_along(y), as.integer(y))], 1e-12)))
+stratified_folds <- function(y, k = 10) {
+  f <- integer(length(y))
+  for (l in levels(y)) { i <- which(y == l); f[i] <- sample(rep(1:k, length.out = length(i))) }
+  f
+}
+
+n_reps <- 3
+y <- d_lvl$result
+oof <- list()                         # out-of-fold probabilities, by model and repeat
+for (r in 1:n_reps) {
+  set.seed(1000 + r)
+  folds <- stratified_folds(y)
+  for (m in names(fit_predict)) {
+    P <- matrix(NA_real_, nrow(d_lvl), 3, dimnames = list(NULL, lv))
+    for (k in 1:10) P[folds == k, ] <- as.matrix(fit_predict[[m]](d_lvl[folds != k, ], d_lvl[folds == k, ]))
+    oof[[m]][[r]] <- P
+  }
+}
+
+score_probs <- function(P) {
+  pred <- factor(lv[max.col(P, ties.method = "first")], levels = lv)
+  recall <- sapply(lv, function(l) mean(pred[y == l] == l))
+  tibble(Accuracy = mean(pred == y), `Balanced accuracy` = mean(recall), `Log loss` = log_loss(P, y),
+         `Draws predicted` = sum(pred == "Draw"), `Draw recall` = recall[["Draw"]])
+}
+
+majority <- names(which.max(table(y)))
+base_P <- matrix(rep(as.numeric(prop.table(table(y))), each = length(y)), ncol = 3, dimnames = list(NULL, lv))
+
+cv_table <- bind_rows(
+  score_probs(base_P) %>% mutate(Model = paste0("Base rates (always '", majority, "')")),
+  map_dfr(names(oof), function(m) map_dfr(oof[[m]], score_probs) %>%
+            summarise(across(everything(), mean)) %>% mutate(Model = m))
+) %>% dplyr::select(Model, everything())
+
+cv_table %>%
+  kable(digits = 3, caption = paste0("Cross-validated performance on the ", nrow(d_lvl),
+                                     " matches with at least 20 level minutes (", n_reps,
+                                     " repeats of stratified 10-fold CV). Tactics are measured during the match."))
+```
+
+```{r cv-numbers}
+cv_get <- function(m, col) cv_table[[col]][cv_table$Model == m]
+acc_rank <- cv_get("Ordinal logit (rank only)", "Accuracy")
+acc_ord  <- cv_get("Ordinal logit", "Accuracy")
+acc_gam  <- cv_get("Ordinal GAM", "Accuracy")
+acc_rad  <- cv_get("SVM (radial)", "Accuracy")
+acc_lin  <- cv_get("SVM (linear)", "Accuracy")
+ll_best  <- cv_table$Model[which.min(cv_table$`Log loss`)]
+# Variation between repeats, as a rough guide to noise
+rep_acc <- map_dfr(names(oof), function(m) tibble(Model = m, acc = map_dbl(oof[[m]], ~ score_probs(.x)$Accuracy)))
+rep_range <- rep_acc %>% group_by(Model) %>% summarise(range = max(acc) - min(acc))
+```
+
+**Reading the table.**
+
+- **Tactics add real information.** All tactical models beat the rank-only baseline on the same matches: accuracy `r round(acc_ord, 3)` (ordinal logit), `r round(acc_gam, 3)` (GAM) and `r round(acc_rad, 3)` (radial SVM) vs. `r round(acc_rank, 3)` for rank only, with lower log loss as well.
+- **Draws are more common in this sample.** Draws are `r round(100 * mean(y == "Draw"))`% of these matches, compared with 27% of all 314 matches, because drawn matches spend more time level and so pass the 20-minute filter more often. This is why the accuracies here are not directly comparable with `model_comparison.qmd`.
+- **The three tactical models are close to each other.** The differences between them (a few matches out of `r nrow(d_lvl)`) are about the size of the variation between CV repeats (up to `r round(max(rep_range$range), 3)` in accuracy), so no model clearly wins. The **`r ll_best`** has the best log loss.
+- **The flexible models do not win by much.** The radial SVM can draw curved boundaries, yet is only slightly ahead of the ordinal logit. Combined with the GAM's edf of about 1.8, this suggests the relationship is close to linear and the simpler, interpretable ordinal model loses little.
+- **The linear SVM has the weakest probabilities.** Its accuracy (`r round(acc_lin, 3)`) matches the ordinal models, but it has the highest log loss of the tactical models and predicts the fewest draws. Its one-vs-one voting ignores the ordering Loss \< Draw \< Win that the ordinal models use.
+- **Reminder:** these features are measured during the match, so this table shows how well tactics *explain* results, not how well results can be forecast before kickoff.
+
+### Which features does the radial SVM rely on?
+
+For the radial SVM we use **permutation importance**: in each test fold, shuffle one feature, which breaks its link with the result, and see how much the log loss rises. A large rise means the model relies on that feature.
+
+```{r svm-importance}
+perm_importance <- function(n_perm = 5) {
+  out <- list()
+  for (r in 1:n_reps) {
+    set.seed(1000 + r)
+    folds <- stratified_folds(y)
+    for (k in 1:10) {
+      tr <- d_lvl[folds != k, ]; te <- d_lvl[folds == k, ]
+      tu <- tune(svm, f_main, data = tr, kernel = "radial",
+                 ranges = list(cost = c(0.5, 1, 5), gamma = c(0.01, 0.05, 0.1)),
+                 tunecontrol = tune.control(cross = 5))
+      s <- svm(f_main, data = tr, kernel = "radial", cost = tu$best.parameters$cost,
+               gamma = tu$best.parameters$gamma, probability = TRUE)
+      base <- log_loss(attr(predict(s, te, probability = TRUE), "probabilities")[, lv], te$result)
+      for (v in model_terms) for (b in 1:n_perm) {
+        te_p <- te; te_p[[v]] <- sample(te_p[[v]])
+        ll <- log_loss(attr(predict(s, te_p, probability = TRUE), "probabilities")[, lv], te$result)
+        out[[length(out) + 1]] <- tibble(term = v, increase = ll - base)
+      }
+    }
+  }
+  bind_rows(out) %>% group_by(term) %>%
+    summarise(importance = mean(increase), se = sd(increase) / sqrt(n())) %>%
+    mutate(term = sub("^d_", "", term), Term = tactic_labels[term])
+}
+svm_imp <- perm_importance()
+```
+
+```{r fig-svm-importance}
+#| fig-cap: "Permutation importance for the radial SVM: rise in out-of-fold log loss when one feature is shuffled (mean with ±2 standard errors). Values near zero mean the SVM does not use that feature."
+#| fig-height: 3.5
+svm_imp %>%
+  mutate(Term = fct_reorder(Term, importance)) %>%
+  ggplot(aes(importance, Term)) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_errorbarh(aes(xmin = importance - 2 * se, xmax = importance + 2 * se), height = 0.25, color = "grey40") +
+  geom_point(size = 2.5, color = model_colors[["SVM (radial)"]]) +
+  labs(x = "Increase in log loss when shuffled", y = NULL)
+```
+
+## 7. Picking more draws and upsets
+
+Draws are `r round(100 * mean(y == "Draw"))`% of these matches and upsets are `r round(100 * mean((d_lvl$lrr > 0 & y == "Loss") | (d_lvl$lrr < 0 & y == "Win")))`%. Each model family has its own way to pick more of them:
+
+- **Ordinal logit: change the decision rule.** Instead of choosing the most likely result, predict a draw for the matches with the highest draw probability, or give the lower-ranked team's win probability extra weight (×1.3) before choosing.
+- **SVM: class weights.** `class.weights` raises the cost of misclassifying a draw, which moves the boundaries so that more matches fall in the draw region. The cost and $\gamma$ are re-tuned inside each training fold for each weight.
+
+An **upset** is a win by the lower-ranked team. Both rules are scored on the same out-of-fold predictions.
+
+```{r rules}
+fav_is_A <- d_lvl$lrr > 0
+upset_actual <- (fav_is_A & y == "Loss") | (!fav_is_A & y == "Win")
+
+evaluate_rule <- function(pred) {
+  pred <- factor(pred, levels = lv)
+  recall    <- map_dbl(lv, ~ mean(pred[y == .x] == .x))
+  precision <- map_dbl(lv, ~ if (any(pred == .x)) mean(y[pred == .x] == .x) else NA)
+  up_pred   <- (fav_is_A & pred == "Loss") | (!fav_is_A & pred == "Win")
+  tibble(Accuracy = mean(pred == y), `Balanced accuracy` = mean(recall),
+         `Draws predicted` = sum(pred == "Draw"), `Draw precision` = precision[2],
+         `Draw recall` = recall[2], `Upsets predicted` = sum(up_pred),
+         `Upset precision` = if (any(up_pred)) mean(upset_actual[up_pred]) else NA)
+}
+
+# Ordinal decision rules, applied to the ordinal logit's out-of-fold probabilities
+ordinal_rule <- function(P, draw_share = 0, w_up = 1) {
+  cut <- if (draw_share > 0) quantile(P[, "Draw"], 1 - draw_share) else Inf
+  map_chr(seq_len(nrow(P)), function(i) {
+    p <- P[i, ]
+    if (fav_is_A[i]) p["Loss"] <- p["Loss"] * w_up else p["Win"] <- p["Win"] * w_up
+    if (P[i, "Draw"] >= cut) "Draw" else lv[which.max(p)]
+  })
+}
+draw_rate <- mean(y == "Draw")
+r_dbase <- paste0("Ordinal: draw for top ", round(100 * draw_rate), "% of P(draw)")
+avg_rule <- function(fun) map_dfr(oof[["Ordinal logit"]], ~ evaluate_rule(fun(.x))) %>%
+  summarise(across(everything(), mean))
+
+ord_rules <- bind_rows(
+  avg_rule(function(P) ordinal_rule(P))                     %>% mutate(Rule = "Ordinal: most likely result"),
+  avg_rule(function(P) ordinal_rule(P, draw_share = draw_rate)) %>% mutate(Rule = r_dbase),
+  avg_rule(function(P) ordinal_rule(P, draw_share = 0.45))  %>% mutate(Rule = "Ordinal: draw for top 45% of P(draw)"),
+  avg_rule(function(P) ordinal_rule(P, w_up = 1.3))         %>% mutate(Rule = "Ordinal: underdog win prob. x 1.3")
+)
+
+# SVM with class weights (hard class predictions), nested tuning as before
+svm_weighted_cv <- function(draw_weight) {
+  map_dfr(1:n_reps, function(r) {
+    set.seed(1000 + r)
+    folds <- stratified_folds(y)
+    pred <- character(nrow(d_lvl))
+    cw <- c(Loss = 1, Draw = draw_weight, Win = 1)
+    for (k in 1:10) {
+      tr <- d_lvl[folds != k, ]
+      tu <- tune(svm, f_main, data = tr, kernel = "radial", class.weights = cw,
+                 ranges = list(cost = c(0.5, 1, 5), gamma = c(0.01, 0.05, 0.1)),
+                 tunecontrol = tune.control(cross = 5))
+      s <- svm(f_main, data = tr, kernel = "radial", class.weights = cw,
+               cost = tu$best.parameters$cost, gamma = tu$best.parameters$gamma)
+      pred[folds == k] <- as.character(predict(s, d_lvl[folds == k, ]))
+    }
+    evaluate_rule(pred)
+  }) %>% summarise(across(everything(), mean))
+}
+svm_rules <- map_dfr(c(1, 1.3, 1.6, 2), function(wt)
+  svm_weighted_cv(wt) %>% mutate(Rule = paste0("SVM (radial): draw weight ", wt)))
+
+rules_table <- bind_rows(ord_rules, svm_rules) %>% dplyr::select(Rule, everything())
+rules_table %>%
+  kable(digits = 3, caption = paste0("Picking more draws and upsets (out-of-fold, averaged over ", n_reps,
+                                     " repeats). Base rates: ", round(100 * mean(y == "Draw")),
+                                     "% draws and ", round(100 * mean(upset_actual)), "% upsets."))
+```
+
+```{r rules-numbers}
+rule_get <- function(rule, col) rules_table[[col]][rules_table$Rule == rule]
+r_def  <- "Ordinal: most likely result"
+r_d45  <- "Ordinal: draw for top 45% of P(draw)"
+r_up   <- "Ordinal: underdog win prob. x 1.3"
+r_svm1 <- "SVM (radial): draw weight 1"
+r_svm2 <- "SVM (radial): draw weight 2"
+```
+
+**Reading the table.**
+
+- **With in-match tactics, the models already pick draws and upsets.** Unlike the pre-match models in `model_comparison.qmd`, where a draw is never the most likely result, the ordinal logit's default rule predicts `r round(rule_get(r_def, "Draws predicted"))` draws, which are right `r round(100 * rule_get(r_def, "Draw precision"))`% of the time (base rate `r round(100 * draw_rate)`%). It also predicts `r round(rule_get(r_def, "Upsets predicted"))` upsets, right `r round(100 * rule_get(r_def, "Upset precision"))`% of the time. Matches in which neither team dominated and both created similar chances tend to end level, and an underdog that out-plays the favorite while level often wins.
+- **Forcing more draws or upsets lowers accuracy.** Predicting a draw for the top 45% of draw probabilities catches more draws (recall `r round(rule_get(r_d45, "Draw recall"), 2)` vs. `r round(rule_get(r_def, "Draw recall"), 2)`) but accuracy falls from `r round(rule_get(r_def, "Accuracy"), 3)` to `r round(rule_get(r_d45, "Accuracy"), 3)`. Boosting the underdog (×1.3) more than doubles the predicted upsets, but their precision drops to `r round(100 * rule_get(r_up, "Upset precision"))`%.
+- **Class weights move the SVM the same way.** Raising the draw weight from 1 to 2 changes the SVM's predicted draws from `r round(rule_get(r_svm1, "Draws predicted"))` to `r round(rule_get(r_svm2, "Draws predicted"))` and draw recall from `r round(rule_get(r_svm1, "Draw recall"), 2)` to `r round(rule_get(r_svm2, "Draw recall"), 2)`, with accuracy going from `r round(rule_get(r_svm1, "Accuracy"), 3)` to `r round(rule_get(r_svm2, "Accuracy"), 3)`.
+- **The trade-off is the same for both models.** More draws picked means more draws caught but more wins and losses missed. Which rule is "best" depends on the goal: accuracy, or catching draws and upsets.
+
+## 8. Do the three models agree?
+
+The three models describe the tactics in different terms: odds ratios, smooth curves and SVM weights or importance. The table puts them side by side.
+
+```{r agreement}
+agree <- tibble(term = sub("^d_", "", model_terms), Term = tactic_labels[term]) %>%
+  left_join(ors %>% filter(Model == "Level score only") %>% dplyr::select(term, OR, p), by = "term") %>%
+  left_join(gam_s %>% dplyr::select(term, edf, gam_p = `p-value`), by = "term") %>%
+  mutate(edf = ifelse(term == "lrr", 1, edf),
+         gam_p = ifelse(term == "lrr", summary(fit_gam)$p.table["lrr", 4], gam_p)) %>%
+  left_join(svm_w %>% dplyr::select(term, weight), by = "term") %>%
+  left_join(svm_imp %>% dplyr::select(term, importance), by = "term")
+
+agree %>%
+  dplyr::select(Term, `Ordinal: odds ratio` = OR, `Ordinal: p` = p, `GAM: edf` = edf, `GAM: p` = gam_p,
+                `Linear SVM: weight` = weight, `Radial SVM: importance` = importance) %>%
+  kable(digits = 3, caption = "Tactical conclusions from the three models. GAM edf near 0 = dropped (FIFA rank enters the GAM as a linear term). Linear SVM weights are for Win vs. Loss; radial SVM importance is the rise in log loss when the feature is shuffled.")
+```
+
+**Partial dependence** shows the same thing on one scale. For each model, we set every match's dominance difference (or chance-quality difference) to a fixed value, keep everything else as observed, and average the predicted probability of a win.
+
+```{r fig-partial}
+#| fig-cap: "Partial dependence of the predicted win probability on three tactics, for the three models fit to all matches. Dominance and chance quality raise the win probability in all three models; patient build-up does not."
+#| fig-height: 3.5
+grid <- seq(-2, 2, by = 0.25)
+pd <- map_dfr(c("d_dominance", "d_npxg_per_shot", "d_patience"), function(v) {
+  map_dfr(grid, function(x) {
+    nd <- d_lvl; nd[[v]] <- x
+    tibble(variable = v, x = x,
+           `Ordinal logit` = mean(predict(fit_lvl, nd, type = "probs")[, "Win"]),
+           `Ordinal GAM`   = mean(predict(fit_gam, nd, type = "response")[, 3]),
+           `SVM (radial)`  = mean(attr(predict(svm_rad, nd, probability = TRUE), "probabilities")[, "Win"]))
+  })
+})
+pd %>%
+  pivot_longer(-c(variable, x), names_to = "Model", values_to = "p_win") %>%
+  mutate(variable = factor(tactic_labels[sub("^d_", "", variable)],
+                           levels = tactic_labels[c("dominance", "npxg_per_shot", "patience")])) %>%
+  ggplot(aes(x, p_win, color = Model)) +
+  geom_line(linewidth = 1) +
+  facet_wrap(~ variable) +
+  scale_color_manual(values = model_colors) +
+  labs(x = "Tactic difference, Team A minus Team B (SD)", y = "Average P(Team A wins)", color = NULL) +
+  theme(legend.position = "bottom")
+```
+
+```{r pd-numbers}
+pd_range <- pd %>% filter(variable == "d_dominance", x %in% c(-1, 1)) %>%
+  pivot_longer(-c(variable, x), names_to = "Model", values_to = "p") %>%
+  pivot_wider(names_from = x, values_from = p, names_prefix = "x")
+```
+
+All three models agree on the main conclusion. Moving from 1 SD less dominant to 1 SD more dominant than the opponent raises the average win probability from `r round(pd_range$"x-1"[pd_range$Model == "Ordinal logit"], 2)` to `r round(pd_range$x1[pd_range$Model == "Ordinal logit"], 2)` in the ordinal logit, `r round(pd_range$"x-1"[pd_range$Model == "Ordinal GAM"], 2)` to `r round(pd_range$x1[pd_range$Model == "Ordinal GAM"], 2)` in the GAM and `r round(pd_range$"x-1"[pd_range$Model == "SVM (radial)"], 2)` to `r round(pd_range$x1[pd_range$Model == "SVM (radial)"], 2)` in the radial SVM.
+
+## 9. Summary for the report
+
+- **Game state matters.** Measuring tactics only while the score is level changes the conclusions: dominance looks irrelevant over the full match but is the strongest tactical signal while level, and the apparent penalty for crossing disappears.
+- **Ordinal logit (main inference model):** at equal FIFA rank, being 1 SD more dominant while level multiplies the odds of a better result by `r round(dom_lvl$OR, 2)`, and 1 SD better chance quality by `r sprintf("%.2f", qual_lvl$OR)`. The other five tactics show no clear effect. The result holds for different level-minute cut-offs, and proportional odds is not rejected.
+- **Ordinal GAM:** with `select = TRUE` it keeps only dominance and chance quality, with nearly linear effects (edf about 1.8), and has the lowest AIC. This supports the ordinal logit's straight-line odds ratios.
+- **SVM:** the tuned radial SVM predicts about as well as the ordinal models. Both the linear SVM's weights and the radial SVM's permutation importance put dominance first, with FIFA rank and chance quality next, and the other five tactics near zero.
+- **Out of sample**, the three tactical models reach about `r sprintf("%.3f", min(acc_ord, acc_gam, acc_rad))`–`r sprintf("%.3f", max(acc_ord, acc_gam, acc_rad))` accuracy vs. `r sprintf("%.3f", acc_rank)` for FIFA rank alone on the same matches, with no clear winner among them. The interpretable ordinal logit loses little to the flexible models.
+- **Draws and upsets:** with in-match tactics, the models already pick some draws and upsets, and those picks are right more often than the base rates. A draw-threshold rule (ordinal) or class weights (SVM) make them pick even more, catching more draws at a clear cost in overall accuracy.
+- **Caution:** tactics are measured during the match, so this explains results rather than forecasting them, and the effects are associations from observational data, not causal effects.

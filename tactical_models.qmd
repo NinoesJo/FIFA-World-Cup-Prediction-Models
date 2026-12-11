@@ -21,9 +21,15 @@ This document studies match results through a **tactical lens** with three model
 
 All three use the same data: FIFA rank plus each team's tactics **while the score was level**, for the same matches. For each model we ask **which tactics matter**, compare the models **out of sample**, and check whether the three models **agree**.
 
+Three further questions follow (Sections 9 to 11):
+
+-   Does the **starting formation** matter, as a categorical variable, once quality and style are accounted for?
+-   How does a team's **style change with the score** (leading, level, trailing), and how often do teams **change formation** during a match?
+-   When a team **falls behind**, does changing its style or formation help it come back?
+
 **Important:** the tactics are measured *during* the match, so this is an explanatory analysis (how teams that win play), not a pre-match forecast. For pre-match prediction, see `model_comparison.qmd`.
 
-**Files needed in this folder:** `team_match_stats_ranked.csv` (from `explore_statsbomb.qmd`). The first run also downloads the StatsBomb events again (about 4 minutes) and saves `team_match_tactics.csv`; later runs read that file.
+**Files needed in this folder:** `team_match_stats_ranked.csv` (from `explore_statsbomb.qmd`). The first run also downloads the StatsBomb events (about 4 minutes each time) to build `team_match_tactics.csv` and, in Section 10, `team_match_states.csv`, `trailing_episodes.csv` and `formation_changes.csv`; later runs read those files.
 
 ```{r setup}
 library(tidyverse)
@@ -858,7 +864,448 @@ pd_range <- pd %>% filter(variable == "d_dominance", x %in% c(-1, 1)) %>%
 
 All three models agree on the main conclusion. Moving from 1 SD less dominant to 1 SD more dominant than the opponent raises the average win probability from `r round(pd_range$"x-1"[pd_range$Model == "Ordinal logit"], 2)` to `r round(pd_range$x1[pd_range$Model == "Ordinal logit"], 2)` in the ordinal logit, `r round(pd_range$"x-1"[pd_range$Model == "Ordinal GAM"], 2)` to `r round(pd_range$x1[pd_range$Model == "Ordinal GAM"], 2)` in the GAM and `r round(pd_range$"x-1"[pd_range$Model == "SVM (radial)"], 2)` to `r round(pd_range$x1[pd_range$Model == "SVM (radial)"], 2)` in the radial SVM.
 
-## 9. Summary for the report
+## 9. Does the starting formation matter?
+
+Every team's starting formation comes from StatsBomb's "Starting XI" event. Raw results by formation look very different, but formation choice is tied to team quality, so the table also shows the median FIFA rank of the teams using each formation.
+
+```{r formation-raw}
+form <- tm %>%
+  dplyr::select(match_id, team, formation, team_rank, result) %>%
+  mutate(formation = as.character(formation))
+top_forms <- names(sort(table(form$formation), decreasing = TRUE))[1:7]
+form <- form %>%
+  mutate(form_group = factor(if_else(formation %in% top_forms, formation, "Other"),
+                             levels = c(top_forms, "Other")),
+         back_three = substr(formation, 1, 1) %in% c("3", "5"))   # back three (or five)
+
+form %>%
+  group_by(Formation = form_group) %>%
+  summarise(`Team-matches` = n(), `Median FIFA rank` = median(team_rank),
+            `Win rate` = mean(result == "Win"), `Draw rate` = mean(result == "Draw"),
+            `Loss rate` = mean(result == "Loss"), .groups = "drop") %>%
+  kable(digits = 2, caption = "Starting formations (seven most common, the rest grouped as Other) and their raw results.")
+```
+
+To test formation properly we add it to the ordinal model as a categorical variable, for both teams, in two ways: the formation itself (7 groups plus Other, 4-2-3-1 as reference) and a simpler back three (or five) vs. back four indicator. We test it on all 314 matches with FIFA rank as the control, and on the level-score model of Section 3, which already includes the tactics.
+
+```{r formation-models}
+own_form <- form %>% dplyr::select(match_id, team, form_group, back_three)
+add_forms <- function(dd) dd %>%
+  left_join(own_form, by = c("match_id", "team")) %>%
+  left_join(own_form %>% rename(o_form_group = form_group, o_back_three = back_three),
+            by = c("match_id", "opponent" = "team")) %>%
+  mutate(form_group = relevel(form_group, "4-2-3-1"), o_form_group = relevel(o_form_group, "4-2-3-1"))
+
+d_all <- tm %>% filter(is_home) %>%
+  mutate(lrr = log(opponent_rank) - log(team_rank)) %>%
+  dplyr::select(match_id, team, opponent, result, lrr) %>%
+  add_forms()
+d_lvl_f <- add_forms(d_lvl)
+
+lr_row <- function(base_fit, big_fit, data_label, added) {
+  a <- anova(base_fit, big_fit)
+  tibble(Data = data_label, `Added to the model` = added, df = a$`Resid. df`[1] - a$`Resid. df`[2],
+         `LR statistic` = a$`LR stat.`[2], `p-value` = a$`Pr(Chi)`[2],
+         `AIC change` = AIC(big_fit) - AIC(base_fit))
+}
+fa0 <- polr(result ~ lrr, data = d_all, Hess = TRUE)
+fa1 <- polr(result ~ lrr + form_group + o_form_group, data = d_all, Hess = TRUE)
+fa2 <- polr(result ~ lrr + back_three + o_back_three, data = d_all, Hess = TRUE)
+fl1 <- polr(update(f_main, . ~ . + form_group + o_form_group), data = d_lvl_f, Hess = TRUE)
+fl2 <- polr(update(f_main, . ~ . + back_three + o_back_three), data = d_lvl_f, Hess = TRUE)
+fl0 <- polr(f_main, data = d_lvl_f, Hess = TRUE)
+
+form_tests <- bind_rows(
+  lr_row(fa0, fa1, "All matches, FIFA rank only", "Formation groups (both teams)"),
+  lr_row(fa0, fa2, "All matches, FIFA rank only", "Back three (both teams)"),
+  lr_row(fl0, fl1, "Level-score model (rank + tactics)", "Formation groups (both teams)"),
+  lr_row(fl0, fl2, "Level-score model (rank + tactics)", "Back three (both teams)"))
+form_tests %>%
+  kable(digits = 3, caption = "Likelihood-ratio tests for adding formation to the ordinal model. A negative AIC change would mean formation improves the model.")
+
+b3 <- summary(fa2)$coefficients["back_threeTRUE", ]
+b3_or <- exp(b3[["Value"]] + c(0, -1.96, 1.96) * b3[["Std. Error"]])
+
+# Which formation terms drive the level-score test?
+fl1_co <- summary(fl1)$coefficients
+fl1_co <- fl1_co[grep("form_group", rownames(fl1_co)), ]
+top_form_terms <- fl1_co[order(-abs(fl1_co[, "t value"])), ][1:2, ]
+
+# Out-of-sample check: does adding formation groups improve the level-score model?
+form_cv <- map_dfr(1:5, function(r) {
+  set.seed(1000 + r)
+  f  <- stratified_folds(d_lvl_f$result)
+  P0 <- P1 <- matrix(NA_real_, nrow(d_lvl_f), 3)
+  for (k in 1:10) {
+    tr_k <- d_lvl_f[f != k, ]; te_k <- d_lvl_f[f == k, ]
+    P0[f == k, ] <- predict(polr(f_main, data = tr_k), te_k, type = "probs")
+    P1[f == k, ] <- predict(polr(update(f_main, . ~ . + form_group + o_form_group), data = tr_k),
+                            te_k, type = "probs")
+  }
+  tibble(without = log_loss(P0, d_lvl_f$result), with = log_loss(P1, d_lvl_f$result))
+}) %>% summarise(across(everything(), mean))
+
+# Do adding formations change the two main tactical effects?
+dom_with_form <- exp(summary(fl1)$coefficients["d_dominance", "Value"])
+```
+
+**What this says.** The raw table exaggerates formation effects: teams that start with a back three are, on average, ranked lower. Once FIFA rank is in the model, a back three goes with an odds ratio of `r round(b3_or[1], 2)` (95% CI `r round(b3_or[2], 2)` to `r round(b3_or[3], 2)`) for a better result, which is not significant. The full set of formation groups gives p = `r round(form_tests$"p-value"[1], 3)` on all matches, but uses 14 parameters and *raises* the AIC (by `r round(form_tests$"AIC change"[1], 1)`), so it does not survive a penalty for model size. Within the level-score model the picture is mixed. The back-three indicator adds nothing (p = `r round(form_tests$"p-value"[4], 2)`), but the formation groups do improve the in-sample fit (p = `r format.pval(form_tests$"p-value"[3], digits = 2)`, AIC `r round(form_tests$"AIC change"[3], 1)`). That signal comes mostly from the *opponent's* formation (the largest terms are `r paste(sub("o_form_group", "opponent ", sub("^form_group", "own ", rownames(top_form_terms))), collapse = " and ")`), with no clear football logic, and it does not hold up out of sample: cross-validated log loss is `r sprintf("%.4f", form_cv$without)` without formations and `r sprintf("%.4f", form_cv$with)` with them, `r if (form_cv$with > form_cv$without) "so formations make out-of-sample predictions slightly worse" else "a negligible improvement"`. Adding formations also leaves the main results in place (dominance odds ratio `r round(dom_with_form, 2)` with formations vs. `r round(dom_lvl$OR, 2)` without). So the evidence that formation matters is weak and inconsistent, while how a team plays (dominance and chance quality while level) is a strong and stable signal.
+
+## 10. How style changes with the score
+
+### Tactics by score state
+
+We now split every match into three game states for each team: **leading**, **level** and **trailing**, and recompute every tactic in each state. The minutes in each state are the time between consecutive events, summed over the events played in that state (regulation time only, to match the response). Each event also records the team's current formation, so we can see when a team changes its shape: StatsBomb logs a "Tactical Shift" event with the new formation.
+
+```{r build-states}
+states_file <- "team_match_states.csv"
+episodes_file <- "trailing_episodes.csv"
+shifts_file <- "formation_changes.csv"
+W <- 15   # landmark window (minutes after going behind), see Section 11
+
+# Tactics for one team over a subset of events. Same definitions as team_tactics(),
+# plus total non-penalty xG
+tactics_of <- function(ev, tm) {
+  bind_cols(team_tactics(ev[!is.na(ev$team), ], tm),
+            tibble(npxg = sum(ev$xg[ev$team %in% tm & ev$type == "Shot" &
+                                    !(ev$shot_type %in% "Penalty")], na.rm = TRUE)))
+}
+
+read_events <- function(match_id) {
+  raw <- fromJSON(paste0(base_url, "events/", match_id, ".json"), flatten = TRUE)
+  won_cols <- grep("aerial_won$", names(raw), value = TRUE)
+  ev <- data.frame(
+    index = raw$index, period = raw$period, minute = raw$minute, second = raw$second,
+    team = raw$team.name, type = raw$type.name,
+    possession = raw$possession, possession_team = raw$possession_team.name,
+    play_pattern = raw$play_pattern.name, x = get_x(raw$location),
+    pass_length = col_or_na(raw, "pass.length"), pass_cross = col_or_na(raw, "pass.cross"),
+    duel_type = col_or_na(raw, "duel.type.name"), shot_type = col_or_na(raw, "shot.type.name"),
+    shot_outcome = col_or_na(raw, "shot.outcome.name"), xg = col_or_na(raw, "shot.statsbomb_xg"),
+    counterpress = col_or_na(raw, "counterpress"),
+    aerial_won = if (length(won_cols)) rowSums(sapply(won_cols, function(n) raw[[n]] %in% TRUE)) > 0 else FALSE,
+    pass_type = col_or_na(raw, "pass.type.name"), formation = col_or_na(raw, "tactics.formation"))
+  ev <- ev[ev$period <= 2, ]                 # regulation time, as in the response
+  ev <- ev[order(ev$index), ]
+  ev$t <- ev$minute + ev$second / 60
+  sp_ids <- unique(ev$possession[ev$type == "Pass" & ev$team == ev$possession_team &
+                                 (ev$pass_type %in% "Corner" | (ev$pass_type %in% "Free Kick" & ev$x >= 60))])
+  ev$sp_poss <- ev$possession %in% sp_ids | ev$shot_type %in% c("Free Kick", "Corner")
+  ev
+}
+
+match_states <- function(match_id) {
+  ev <- read_events(match_id)
+  n  <- nrow(ev)
+  teams <- unique(ev$team[!is.na(ev$team)])[1:2]
+  goal_team <- ifelse(ev$type == "Shot" & ev$shot_outcome %in% "Goal", ev$team,
+                      ifelse(ev$type == "Own Goal For", ev$team, NA))
+  g1 <- cumsum(goal_team %in% teams[1]); g2 <- cumsum(goal_team %in% teams[2])
+  b1 <- g1 - (goal_team %in% teams[1]);  b2 <- g2 - (goal_team %in% teams[2])
+  # Minutes each event covers: until the next event in the same period (capped at 3)
+  same <- c(ev$period[-1] == ev$period[-n], FALSE)
+  dt   <- ifelse(same, pmin(pmax(c(ev$t[-1], NA) - ev$t, 0), 3), 0)
+
+  states <- episodes <- shifts <- list()
+  for (k in 1:2) {
+    tm_k <- teams[k]
+    gd_before <- if (k == 1) b1 - b2 else b2 - b1      # goal difference before each event
+    gd_after  <- if (k == 1) g1 - g2 else g2 - g1
+    state <- ifelse(gd_before > 0, "Leading", ifelse(gd_before < 0, "Trailing", "Level"))
+
+    states[[k]] <- bind_rows(lapply(c("Leading", "Level", "Trailing"), function(s) {
+      w <- state == s
+      bind_cols(tibble(match_id = match_id, team = tm_k, state = s, minutes = sum(dt[w])),
+                tactics_of(ev[w, ], tm_k))
+    }))
+
+    # Formation in use at each event, and every change of formation
+    fi <- which(ev$team %in% tm_k & ev$type %in% c("Starting XI", "Tactical Shift") & !is.na(ev$formation))
+    form_now <- rep(NA_real_, n)
+    for (j in fi) form_now[j:n] <- ev$formation[j]
+    prev_form <- c(NA, form_now[-n])
+    chg <- which(ev$team %in% tm_k & ev$type == "Tactical Shift" & !is.na(ev$formation) &
+                 !is.na(prev_form) & ev$formation != prev_form)
+    shifts[[k]] <- tibble(match_id = rep(match_id, length(chg)), team = tm_k, minute = ev$t[chg],
+                          state = state[chg], from = prev_form[chg], to = ev$formation[chg])
+
+    # Trailing episode: the first time the team concedes while the score is level
+    i <- which(gd_before == 0 & gd_after == -1)[1]
+    if (!is.na(i) && i < n) {
+      rest  <- (i + 1):n
+      still <- gd_before[rest] < 0
+      trail <- rest[seq_len(if (all(still)) length(rest) else which(!still)[1] - 1)]
+      new_f <- form_now[trail][!is.na(form_now[trail]) & form_now[trail] != form_now[i]]
+      # Landmark window: the first W minutes after going behind
+      land  <- rest[ev$t[rest] <= ev$t[i] + W]
+      land_ok <- all(gd_before[land] < 0) && ev$t[i] + W <= 90 &&
+                 any(ev$t[rest] > ev$t[i] + W & ev$period[rest] == 2)
+      land_f <- form_now[land][!is.na(form_now[land]) & form_now[land] != form_now[i]]
+      after  <- rest[rest > max(c(i, land))]
+      episodes[[k]] <- bind_cols(
+        tibble(match_id = match_id, team = tm_k, minute_behind = ev$t[i],
+               trail_minutes = sum(dt[trail]), formation_before = form_now[i],
+               formation_change = length(new_f) > 0, final_gd = tail(gd_after, 1),
+               landmark_ok = land_ok, land_formation_change = length(land_f) > 0,
+               land_formation_to = if (length(land_f)) tail(land_f, 1) else NA_real_,
+               land_subs = sum(ev$type[land] == "Substitution" & ev$team[land] %in% tm_k),
+               goals_for_after_land = sum(goal_team[after] %in% tm_k),
+               goals_against_after_land = sum(goal_team[after] %in% teams[3 - k])),
+        rename_with(tactics_of(ev[land, ], tm_k), ~ paste0("land_", .x)))
+    }
+  }
+  list(states = bind_rows(states), episodes = bind_rows(episodes), shifts = bind_rows(shifts))
+}
+
+if (!all(file.exists(c(states_file, episodes_file, shifts_file)))) {
+  competitions <- fromJSON(paste0(base_url, "competitions.json"))
+  intl <- competitions %>%
+    filter(competition_international == TRUE, competition_gender == "male", season_name >= "2018")
+  match_ids <- unlist(lapply(seq_len(nrow(intl)), function(i)
+    fromJSON(paste0(base_url, "matches/", intl$competition_id[i], "/", intl$season_id[i], ".json"))$match_id))
+  built <- lapply(match_ids, function(id) tryCatch(match_states(id), error = function(e) {
+    message("Failed ", id, ": ", conditionMessage(e)); NULL }))
+  write.csv(bind_rows(lapply(built, `[[`, "states")),   states_file,   row.names = FALSE)
+  write.csv(bind_rows(lapply(built, `[[`, "episodes")), episodes_file, row.names = FALSE)
+  write.csv(bind_rows(lapply(built, `[[`, "shifts")),   shifts_file,   row.names = FALSE)
+}
+
+# Apply the Section 2 principal components to any table with the nine block tactics
+add_pcs <- function(df) {
+  X  <- df[block]
+  ok <- complete.cases(X)
+  sc <- matrix(NA_real_, nrow(df), 2)
+  sc[ok, ] <- predict(pca, newdata = X[ok, ])[, 1:2]
+  df$dominance <- s1 * sc[, 1]
+  df$patience  <- s2 * sc[, 2]
+  df
+}
+states <- read_csv(states_file, show_col_types = FALSE) %>% mutate(ppda = log(ppda)) %>% add_pcs()
+```
+
+For each tactic we fit a regression with a separate intercept for every team-match (a fixed effect), weighted by minutes in the state:
+
+$$
+x_{ms} = \alpha_m + \delta_{\text{lead}}\, \mathbb{1}[s = \text{leading}] + \delta_{\text{trail}}\, \mathbb{1}[s = \text{trailing}] + \varepsilon_{ms},
+$$
+
+where $m$ is a team in one match and $s$ its score state. Because $\alpha_m$ absorbs the team, the opponent and the match, $\delta$ compares **the same team in the same match** in different score states. We use team-matches that spent at least 10 minutes in at least two states, and divide each $\delta$ by the tactic's standard deviation while level, so the effects are in SD units.
+
+```{r state-effects}
+state_vars <- c(dominance = "Dominance (PC1)", patience = "Patient build-up (PC2)",
+                possession_share = "Possession share", field_tilt = "Field tilt",
+                long_ball_pct = "Long-ball share", ppda = "Log PPDA (lower = more pressing)",
+                pressing_height = "Pressing height", def_line_height = "Defensive line height",
+                crosses_per100_ft = "Crossing reliance", counter_shot_pct = "Counter-attack shots")
+
+st_fe <- states %>%
+  filter(minutes >= 10) %>%
+  mutate(tm_id = paste(match_id, team), state = relevel(factor(state), "Level")) %>%
+  group_by(tm_id) %>% filter(n() >= 2) %>% ungroup()
+
+state_eff <- map_dfr(names(state_vars), function(v) {
+  dd  <- st_fe[!is.na(st_fe[[v]]), ]
+  sdv <- sd(dd[[v]][dd$state == "Level"])
+  co  <- summary(lm(reformulate(c("state", "factor(tm_id)"), v), data = dd, weights = minutes))$coefficients
+  tibble(Tactic = state_vars[[v]], State = c("Leading", "Trailing"),
+         est = co[c("stateLeading", "stateTrailing"), 1] / sdv,
+         se  = co[c("stateLeading", "stateTrailing"), 2] / sdv)
+})
+cat("Team-matches with at least 10 minutes in two or more states:", n_distinct(st_fe$tm_id), "\n")
+```
+
+```{r fig-state-effects}
+#| fig-cap: "How the same team plays differently when leading or trailing compared with when the score is level (same match, SD units, 95% CI). Trailing teams take the ball, push up and press higher; leading teams sit deeper and play longer."
+#| fig-height: 4.2
+state_eff %>%
+  mutate(Tactic = factor(Tactic, levels = rev(state_vars))) %>%
+  ggplot(aes(est, Tactic, color = State)) +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_errorbarh(aes(xmin = est - 1.96 * se, xmax = est + 1.96 * se), height = 0.3,
+                 position = position_dodge(width = 0.5)) +
+  geom_point(size = 2.3, position = position_dodge(width = 0.5)) +
+  scale_color_manual(values = c(Leading = "#4f81bd", Trailing = "#c0504d")) +
+  labs(x = "Change vs. the same team while level (SD)", y = NULL, color = NULL) +
+  theme(legend.position = "bottom")
+```
+
+```{r state-numbers}
+se_get <- function(tactic, s) state_eff %>% filter(Tactic == tactic, State == s) %>% pull(est)
+lead_trail_swing <- se_get("Dominance (PC1)", "Trailing") - se_get("Dominance (PC1)", "Leading")
+
+# For comparison: the average level-score dominance gap between the favorite and the underdog
+lvl_sc  <- pc_scores("lvl")
+fav_gap <- d_lvl %>%
+  dplyr::select(match_id, team, opponent, lrr) %>%
+  left_join(lvl_sc %>% dplyr::select(match_id, team, dom_A = dominance), by = c("match_id", "team")) %>%
+  left_join(lvl_sc %>% dplyr::select(match_id, team, dom_B = dominance), by = c("match_id", "opponent" = "team")) %>%
+  mutate(gap = if_else(lrr > 0, dom_A - dom_B, dom_B - dom_A)) %>%
+  summarise(gap = mean(gap, na.rm = TRUE) / sd(c(dom_A, dom_B), na.rm = TRUE)) %>%
+  pull(gap)
+```
+
+**What changes.** The score has a large effect on how a team plays. Compared with the same team while level, a trailing team is `r round(se_get("Dominance (PC1)", "Trailing"), 2)` SD more dominant (more of the ball, higher line, higher press) and a leading team is `r round(-se_get("Dominance (PC1)", "Leading"), 2)` SD less dominant. Leading teams also play `r round(se_get("Long-ball share", "Leading"), 2)` SD more long balls and take more shots on the counter, while trailing teams press harder (lower PPDA) and play more quickly (lower patient build-up). Possession and field tilt are shared between the two teams, so leading and trailing effects mirror each other. This is the game-state effect that made full-match tactics misleading in Section 3. It is large: the swing in dominance between leading and trailing (`r round(lead_trail_swing, 1)` SD) is bigger than the average dominance gap between the favorite and the underdog while level (`r round(fav_gap, 1)` SD).
+
+### Formation changes during a match
+
+```{r formation-shifts}
+shifts <- read_csv(shifts_file, show_col_types = FALSE) %>%
+  mutate(from = as.character(from), to = as.character(to),
+         strikers_change = as.integer(str_sub(to, -1)) - as.integer(str_sub(from, -1)),
+         to_back_three   = str_sub(to, 1, 1) %in% c("3", "5") & !(str_sub(from, 1, 1) %in% c("3", "5")),
+         from_back_three = str_sub(from, 1, 1) %in% c("3", "5") & !(str_sub(to, 1, 1) %in% c("3", "5")))
+state_minutes <- states %>% group_by(state) %>% summarise(minutes = sum(minutes))
+
+shift_table <- shifts %>%
+  group_by(State = state) %>%
+  summarise(Changes = n(), `More strikers` = mean(strikers_change > 0),
+            `Fewer strikers` = mean(strikers_change < 0),
+            `To a back three/five` = mean(to_back_three), `From a back three/five` = mean(from_back_three),
+            .groups = "drop") %>%
+  left_join(state_minutes, by = c("State" = "state")) %>%
+  mutate(`Changes per 90 min` = 90 * Changes / minutes, .after = Changes) %>%
+  dplyr::select(-minutes)
+shift_table %>%
+  kable(digits = 2, caption = "In-match formation changes by the score state at the time of the change. Shares are of the changes made in that state.")
+
+shifts %>% count(Change = paste(from, "->", to), sort = TRUE) %>% slice_head(n = 8) %>%
+  kable(caption = "The most common formation changes (StatsBomb formation codes, e.g. 4231 = 4-2-3-1).")
+```
+
+```{r shift-numbers}
+sh_get <- function(s, col) shift_table[[col]][shift_table$State == s]
+```
+
+Teams change formation about `r round(sh_get("Trailing", "Changes per 90 min") / sh_get("Level", "Changes per 90 min"), 1)` times as often when trailing (`r round(sh_get("Trailing", "Changes per 90 min"), 2)` changes per 90 minutes) as when level (`r round(sh_get("Level", "Changes per 90 min"), 2)`). The direction depends on the score. Leading teams most often move to a back three or five (`r round(100 * sh_get("Leading", "To a back three/five"))`% of their changes) to protect the lead. Trailing teams more often abandon a back three (`r round(100 * sh_get("Trailing", "From a back three/five"))`%) and switch to two strikers, such as 4-2-3-1 to 4-4-2.
+
+## 11. Does changing style after going behind help?
+
+This is the question a coach on the touchline faces: *we have just gone 1-0 down; should we change something?* It is hard to answer from observational data, for two reasons:
+
+1.  **Only losing teams change.** Comparing teams that changed with teams that did not mixes the effect of the change with the effect of being behind. We avoid this by comparing **only teams that had just fallen behind** with each other.
+2.  **Time to change.** A team that stays behind for a long time has more time to change its formation, and staying behind is the same as not coming back. A naive comparison therefore makes changing look harmful even if it has no effect. We avoid this with a **landmark design**: we measure what each team did in the first `r W` minutes after going behind, and follow only the teams that were still behind at the end of that window.
+
+**Episodes.** For each team-match we take the first time the team conceded while the score was level. The landmark sample keeps episodes where the team was still behind `r W` minutes later and some of the second half remained. For each one we measure:
+
+-   **Style shift:** dominance, patient build-up, crossing, long-ball share and pressing height in the `r W`-minute window, minus the team's own average while level across all its matches (its normal style). Shifts are standardized.
+-   **Formation change:** whether the team changed formation in the window, and whether it made a substitution.
+-   **Outcome:** whether it avoided defeat (drew or won in regulation time), and goals scored after the window.
+
+The model is a logistic regression with FIFA rank and the minute the team went behind as controls.
+
+```{r episodes}
+episodes <- read_csv(episodes_file, show_col_types = FALSE) %>%
+  left_join(tm %>% transmute(match_id, team, lrr = log(opponent_rank) - log(team_rank)),
+            by = c("match_id", "team")) %>%
+  mutate(avoided_defeat = final_gd >= 0)
+
+# Window tactics, with the principal components
+land <- episodes %>% dplyr::select(starts_with("land_")) %>%
+  rename_with(~ sub("^land_", "", .x)) %>% mutate(ppda = log(ppda)) %>% add_pcs()
+
+# Each team's normal style: its minutes-weighted average while level, over all its matches
+normal <- states %>%
+  filter(state == "Level", minutes > 0) %>%
+  group_by(team) %>%
+  summarise(across(c(dominance, patience, crosses_per100_ft, long_ball_pct, pressing_height),
+                   ~ weighted.mean(.x, minutes, na.rm = TRUE), .names = "n_{.col}"))
+
+episodes <- episodes %>%
+  mutate(w_dominance = land$dominance, w_patience = land$patience) %>%
+  left_join(normal, by = "team") %>%
+  mutate(shift_dominance = w_dominance - n_dominance,
+         shift_patience  = w_patience - n_patience,
+         shift_crossing  = land_crosses_per100_ft - n_crosses_per100_ft,
+         shift_long      = land_long_ball_pct - n_long_ball_pct,
+         shift_press     = land_pressing_height - n_pressing_height,
+         any_sub         = land_subs > 0)
+
+shift_vars <- c(shift_dominance = "Dominance shift", shift_patience = "Patient build-up shift",
+                shift_crossing = "Crossing shift", shift_long = "Long-ball shift",
+                shift_press = "Pressing height shift")
+lm_eps <- episodes %>%
+  filter(landmark_ok) %>%
+  filter(if_all(all_of(names(shift_vars)), ~ !is.na(.x))) %>%
+  mutate(across(all_of(names(shift_vars)), ~ as.numeric(scale(.x))))
+
+tibble(Sample = c("All first trailing episodes", paste0("Still behind ", W, " minutes later (landmark sample)")),
+       Episodes = c(nrow(episodes), nrow(lm_eps)),
+       `Avoided defeat` = c(mean(episodes$avoided_defeat), mean(lm_eps$avoided_defeat)),
+       `Changed formation in the window` = c(NA, sum(lm_eps$land_formation_change)),
+       `Made a substitution in the window` = c(NA, sum(lm_eps$any_sub))) %>%
+  kable(digits = 2, caption = "Trailing episodes: the first time each team fell behind from a level score.")
+```
+
+```{r comeback-model}
+f_comeback <- reformulate(c("lrr", "minute_behind", names(shift_vars), "land_formation_change", "any_sub"),
+                          "avoided_defeat")
+cb_fit  <- glm(f_comeback, family = binomial, data = lm_eps)
+cb_base <- glm(avoided_defeat ~ lrr + minute_behind, family = binomial, data = lm_eps)
+cb_lr   <- anova(cb_base, cb_fit, test = "Chisq")
+
+# Naive comparison, for contrast: formation change at any point while trailing, all episodes
+naive_fit <- glm(avoided_defeat ~ lrr + minute_behind + formation_change, family = binomial, data = episodes)
+
+cb_terms <- c(lrr = "FIFA rank (log ratio)", minute_behind = "Minute the team went behind",
+              shift_vars, land_formation_changeTRUE = "Changed formation", any_subTRUE = "Made a substitution")
+cb_co <- summary(cb_fit)$coefficients[-1, ]
+cb_tab <- tibble(term = rownames(cb_co), est = cb_co[, 1], se = cb_co[, 2], p = cb_co[, 4]) %>%
+  mutate(Term = cb_terms[term], OR = exp(est), lo = exp(est - 1.96 * se), hi = exp(est + 1.96 * se))
+cb_tab %>%
+  dplyr::select(Term, `Odds ratio` = OR, `95% CI lower` = lo, `95% CI upper` = hi, `p-value` = p) %>%
+  kable(digits = 3, caption = paste0("Logistic regression for avoiding defeat after going behind (landmark sample, n = ",
+                                     nrow(lm_eps), "). Style shifts are per one SD; FIFA rank per unit of the log ratio; minute per minute."))
+```
+
+```{r fig-comeback}
+#| fig-cap: "Odds ratios (95% CI) for avoiding defeat after falling behind, from the landmark model. Only FIFA rank and the time left to play are clearly associated with a comeback; no style shift or formation change is."
+#| fig-height: 3.6
+cb_tab %>%
+  filter(term != "minute_behind") %>%
+  mutate(Term = fct_reorder(Term, OR)) %>%
+  ggplot(aes(OR, Term)) +
+  geom_vline(xintercept = 1, linetype = "dashed", color = "grey50") +
+  geom_errorbarh(aes(xmin = lo, xmax = hi), height = 0.25) +
+  geom_point(size = 2.5, color = "#c0504d") +
+  scale_x_log10() +
+  labs(x = "Odds ratio of avoiding defeat (log scale)", y = NULL)
+```
+
+```{r comeback-numbers}
+cb_get <- function(t) cb_tab %>% filter(term == t)
+naive_or <- exp(coef(naive_fit)[["formation_changeTRUE"]])
+naive_p  <- summary(naive_fit)$coefficients["formation_changeTRUE", 4]
+fc <- cb_get("land_formation_changeTRUE")
+goals_fit  <- glm(update(f_comeback, goals_for_after_land ~ .), family = poisson, data = lm_eps)
+goals_base <- glm(goals_for_after_land ~ lrr + minute_behind, family = poisson, data = lm_eps)
+goals_lr_p <- anova(goals_base, goals_fit, test = "Chisq")$"Pr(>Chi)"[2]
+```
+
+**What this says.**
+
+-   **Coming back is mostly about quality and time.** Only `r round(100 * mean(lm_eps$avoided_defeat))`% of teams still behind `r W` minutes after conceding avoided defeat. Higher-ranked teams come back more often, and every minute that passes before going behind lowers the odds (odds ratio `r round(cb_get("minute_behind")$OR, 3)` per minute).
+-   **No style shift is clearly associated with a comeback.** Taking more of the ball, playing more directly, crossing more or pressing higher in the first `r W` minutes after conceding shows no clear association with avoiding defeat (all p-values above `r floor(10 * min(cb_tab$p[cb_tab$term %in% names(shift_vars)])) / 10`), and the likelihood-ratio test for all the change variables together gives p = `r round(cb_lr$"Pr(>Chi)"[2], 2)`. Goals scored after the window tell the same story (Poisson regression, joint test of the change variables p = `r round(goals_lr_p, 2)`).
+-   **The naive comparison is misleading.** Counting a formation change at any point while trailing, changing looks clearly harmful (odds ratio `r round(naive_or, 2)`, p = `r format.pval(naive_p, digits = 2)`). In the landmark design the estimate is `r round(fc$OR, 2)` (95% CI `r round(fc$lo, 2)` to `r round(fc$hi, 2)`, p = `r round(fc$p, 2)`). The confidence interval is wide, because only `r sum(lm_eps$land_formation_change)` teams changed formation within `r W` minutes, so the data cannot rule out a real effect in either direction.
+-   **For a coach:** in this sample the way a team plays *before* it falls behind (Sections 3 to 8) matters more than how it reacts afterwards. Every trailing team pushes forward (Section 10), so pushing forward is the norm, not an advantage, and a bigger push does not clearly help.
+-   **Caution:** these are still associations. Coaches change things for reasons we cannot see (injuries, fatigue, the opponent's own changes), and with about `r nrow(lm_eps)` episodes only large effects could be detected.
+
+```{r save-results}
+# Key results, read by the final report and presentation
+saveRDS(list(n_lvl = nrow(d_lvl), ors = ors, gam_s = gam_s, cv_table = cv_table, svm_w = svm_w,
+             svm_imp = svm_imp, pd = pd, pd_range = pd_range, agree = agree,
+             dom_lvl = dom_lvl, qual_lvl = qual_lvl, dom_full = dom_full,
+             cross_full = cross_full, cross_lvl = cross_lvl,
+             rules_table = rules_table, draw_rate = draw_rate,
+             form_tests = form_tests, b3_or = b3_or, form_cv = form_cv, dom_with_form = dom_with_form,
+             state_eff = state_eff, shift_table = shift_table,
+             lead_trail_swing = lead_trail_swing, fav_gap = fav_gap,
+             cb_tab = cb_tab, cb_lr_p = cb_lr$"Pr(>Chi)"[2], n_episodes = nrow(lm_eps),
+             comeback_rate = mean(lm_eps$avoided_defeat), naive_or = naive_or, naive_p = naive_p,
+             tactic_labels = tactic_labels),
+        "results_tactical_models.rds")
+```
+
+## 12. Summary for the report
 
 - **Game state matters.** Measuring tactics only while the score is level changes the conclusions: dominance looks irrelevant over the full match but is the strongest tactical signal while level, and the apparent penalty for crossing disappears.
 - **Ordinal logit (main inference model):** at equal FIFA rank, being 1 SD more dominant while level multiplies the odds of a better result by `r round(dom_lvl$OR, 2)`, and 1 SD better chance quality by `r sprintf("%.2f", qual_lvl$OR)`. The other five tactics show no clear effect. The result holds for different level-minute cut-offs, and proportional odds is not rejected.
@@ -866,4 +1313,7 @@ All three models agree on the main conclusion. Moving from 1 SD less dominant to
 - **SVM:** the tuned radial SVM predicts about as well as the ordinal models. Both the linear SVM's weights and the radial SVM's permutation importance put dominance first, with FIFA rank and chance quality next, and the other five tactics near zero.
 - **Out of sample**, the three tactical models reach about `r sprintf("%.3f", min(acc_ord, acc_gam, acc_rad))`–`r sprintf("%.3f", max(acc_ord, acc_gam, acc_rad))` accuracy vs. `r sprintf("%.3f", acc_rank)` for FIFA rank alone on the same matches, with no clear winner among them. The interpretable ordinal logit loses little to the flexible models.
 - **Draws and upsets:** with in-match tactics, the models already pick some draws and upsets, and those picks are right more often than the base rates. A draw-threshold rule (ordinal) or class weights (SVM) make them pick even more, catching more draws at a clear cost in overall accuracy.
+- **Formation:** the raw differences between formations mostly reflect which teams choose them. With FIFA rank controlled, back three vs. back four shows no effect, and the formation groups raise the AIC. In the level-score model the groups improve the in-sample fit, driven mostly by the opponent's formation, but not the cross-validated log loss, and the dominance and chance-quality effects are unchanged. The evidence for formation is weak and inconsistent.
+- **Style depends on the score:** the same team in the same match is far more dominant, presses higher and plays faster when trailing, and sits deeper and plays longer when leading. Teams change formation about three times as often when trailing as when level, usually adding a striker, while leading teams switch to a back three or five.
+- **Reacting to going behind:** among teams still behind `r W` minutes after conceding, neither a bigger style shift nor a formation change is clearly associated with avoiding defeat; FIFA rank and time remaining are. A naive comparison makes changing formation look harmful, but that is mostly because teams that stay behind longer have more time to change.
 - **Caution:** tactics are measured during the match, so this explains results rather than forecasting them, and the effects are associations from observational data, not causal effects.

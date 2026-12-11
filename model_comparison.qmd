@@ -565,6 +565,18 @@ bind_rows(
   kable(digits = 3, caption = "Cross-validated accuracy when the model is allowed to know how the match was played. Even then, accuracy stays well below 60%.")
 ```
 
+```{r save-results}
+# Key results, read by the final report and presentation
+saveRDS(list(cv_summary = cv_summary, majority_acc = majority_acc, favorite_acc = favorite_acc,
+             n_matches = nrow(d), draw_share = mean(d$result == "Draw"),
+             final_fit = final_fit, p_oof = p_oof, result = d$result,
+             inmatch_or = tibble(Term = c("FIFA rank (log ratio)", im_vars),
+                                 OR = exp(ci[, "Value"]),
+                                 lo = exp(ci[, "Value"] - 1.96 * ci[, "Std. Error"]),
+                                 hi = exp(ci[, "Value"] + 1.96 * ci[, "Std. Error"]))),
+        "results_model_comparison.rds")
+```
+
 ## 7. Summary for the report
 
 - Nineteen versions of the course's classification methods were compared

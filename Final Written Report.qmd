@@ -1188,14 +1188,6 @@ zeta <- mc$coef_tab$Estimate[2:3]
 rank_curve <- tibble(variable = "lrr", x = seq(-3, 3, by = 0.05)) %>%
   mutate(Loss = plogis(zeta[1] - mc$beta * x), Win = 1 - plogis(zeta[2] - mc$beta * x), Draw = 1 - Loss - Win)
 rc_get <- function(x, col) rank_curve[[col]][abs(rank_curve$x - x) < 1e-8]
-
-# Save the results so the final presentation shows exactly the same numbers
-saveRDS(list(mc = mc, tr = tr, eda = eda, lvl_curves = lvl_curves, rank_curve = rank_curve,
-             s1 = list(step1_tab = step1_tab, best = best %>% select(-oof), cv_range = range(cv_results$log_loss),
-                       gam_final = gam_final, theta_hat = theta_hat, oof_pred = oof_pred,
-                       whatif = whatif, whatif_p = whatif_p, sd_ppda = sd_ppda,
-                       ppda_20_share = ppda_20_share, ppda_edf = ppda_edf)),
-        "results_final_report.rds")
 ```
 
 **Abstract.** A national team coach has a few days to prepare for opponents the team has rarely played, so the useful question is not which team is better but how to play. Using StatsBomb event data for all `r eda$n` men's international tournament matches from 2018 to 2024, we ask whether a team's playing style is related to its result once team quality, measured by FIFA rank, is held fixed. Before kickoff it barely matters: none of the `r nrow(mc$cv_summary)` classifiers we tried beat a one-variable ordinal logistic model on the FIFA rank ratio, which is right `r pct(rank_only$Accuracy)` of the time. The reason style looks useless is that the score shapes style. When we measure tactics only while the score is level, two things go with winning at equal quality: being the more dominant side (odds ratio `r f2(tr$dom_lvl$OR)` per standard deviation) and creating better chances (odds ratio `r f2(tr$qual_lvl$OR)`). The starting formation, and changes made after conceding, show no clear link with results.
@@ -1236,7 +1228,7 @@ tm %>%
 **Predictors a coach controls.** First we had to decide what "play style" means. A team's formation, the way its ten outfield players are arranged on the pitch, is the most visible choice, but it is not enough. So with our pre-existing knowledge we built and decided on predictors that are important for coaches and our given problem. We aggregated the events of each team in each match into the style measures in @tbl-predictors. We chose them by asking what a coach actually decides on the training ground: whether to keep the ball, how quickly to move it forward, how and where to win it back, and how to attack. StatsBomb's pitch is 120 by 80 units (roughly yards), and every event is recorded from the acting team's point of view, so $x = 0$ is its own goal line. The final third is the third of the pitch nearest the opponent's goal ($x \ge 80$).
 
 | Predictor | How it is computed | What it captures |
-|:-----------------------|:-----------------------|:-----------------------|
+|:---|:---|:---|
 | Possession share | Team passes / all passes in the match | Does the team want to keep the ball? |
 | Directness | Share of passes longer than 30 yards ("long balls"); forward yards per pass | Patient build-up with short passes, or kicking long |
 | Pressing intensity (PPDA) | Passes allowed per defensive action: opponent passes in its own 60% of the pitch / our tackles, interceptions, fouls and challenges there (lower = more pressing) | How aggressively the team tries to win the ball back |
@@ -1245,7 +1237,7 @@ tm %>%
 | Chance quality | Non-penalty xG per non-penalty shot | Waiting for clear chances, or shooting from anywhere |
 | Aerial strength | Share of aerial duels won (two players competing for a ball in the air, usually with a header) | Used only in the crossing vs. aerial matchup |
 
-: Style predictors built from the event data. {#tbl-predictors}
+: Style predictors built from the event data.
 
 Two details come from how the game works. We leave penalties out of chance quality, because a penalty kick is awarded for a foul and has a fixed xG of about 0.78, so it says nothing about the chances a team created. And PPDA (Passes Per Defensive Action, a metric that measures how many passes a team allows before making a defensive action such as a tackle, interception, challenge, or foul. It is used to quantify pressing intensity) only counts actions in the opponent's 60% of the pitch, because winning the ball near your own goal is defending, not pressing.
 
@@ -1489,7 +1481,7 @@ Only `r pct(tr$comeback_rate)` of these teams avoided defeat. Higher-ranked team
 We set out to learn whether playing style matters once team quality is accounted for. No single model could answer that, so we split it into smaller questions, each with its own model (@tbl-final-models). The Step 1 pre-match GAM is not listed because the rank-only model forecasts just as well.
 
 | Question | Final model | Predictors | What it tells us |
-|:------------------|:----------------------|:------------------|:----------------------------------------|
+|:---|:---|:---|:---|
 | Who will win, before kickoff? | Ordinal logistic regression | Log rank ratio only | Doubling the rank ratio multiplies the odds of a better result by `r f2(dbl_or[1])`; `r pct(rank_only$Accuracy)` accuracy, calibrated probabilities |
 | Does the score change how a team plays? | Linear regression with a fixed effect per team-match | Score state (leading, level, trailing) | The leading-to-trailing swing in dominance (`r round(tr$lead_trail_swing, 1)` SD) is larger than the favorite-underdog gap (`r round(tr$fav_gap, 1)` SD) |
 | Which tactics go with winning? | Ordinal logistic regression on level-score tactics | Log rank ratio + 7 tactic differences (SD) | Dominance (OR `r f2(tr$dom_lvl$OR)`) and chance quality (OR `r f2(tr$qual_lvl$OR)`); the other five are near 1 |
@@ -1497,7 +1489,7 @@ We set out to learn whether playing style matters once team quality is accounted
 | Does the starting formation matter? | Level-score ordinal model + both teams' formations | Same + formation groups | Better in-sample fit, worse cross-validated log loss |
 | Does reacting after conceding help? | Logistic regression, landmark design | Rank, minute behind, 5 style shifts, formation change, substitution | Only rank and the time left matter |
 
-: Our final models and what each one tells us. Every predictor is interpreted in Appendix F. {#tbl-final-models}
+: Our final models and what each one tells us. Every predictor is interpreted in Appendix F.
 
 **Forecasting.** Before kickoff, quality is almost everything. Of the `r nrow(mc$cv_summary)` versions of the course's classification methods, none beat a one-variable ordinal model on the FIFA rank ratio, which predicts `r pct(rank_only$Accuracy)` of matches correctly and gives well-calibrated probabilities. Accuracy is capped near that level because a draw is never the single most likely result and upsets are common, and with `r eda$n` matches, more flexible models mostly add variance. Pre-match style profiles add nothing to that.
 
@@ -1520,7 +1512,7 @@ For a national team coach, the lesson is to focus on how the team plays while th
 ## A. Glossary, data and exploratory analysis {.unnumbered}
 
 | Term | Meaning |
-|:-----------------------------------|:-----------------------------------|
+|:---|:---|
 | Aerial duel | Two players competing for a ball in the air, usually by heading it |
 | Back three / back four | A defense with three (or four) defenders across the back; a back three often becomes a back five when the wide players drop back |
 | Build-up | How a team moves the ball from its own half toward the opponent's goal |
@@ -1545,10 +1537,10 @@ For a national team coach, the lesson is to focus on how the team plays while th
 | Upset / favorite | A win by the lower-ranked team / the higher-ranked team |
 | xG (expected goals) | The probability that a shot becomes a goal, given where and how it was taken |
 
-: Soccer terms used in this paper. {#tbl-glossary}
+: Soccer terms used in this paper.
 
 | Acronym | Meaning |
-|:-----------------------------------|:-----------------------------------|
+|:---|:---|
 | AFCON, UEFA, FIFA | Africa Cup of Nations; Union of European Football Associations; Fédération Internationale de Football Association |
 | AIC | Akaike information criterion (fit penalized for model size; lower is better) |
 | CI, SD, OR | Confidence interval; standard deviation; odds ratio |
@@ -1561,10 +1553,10 @@ For a national team coach, the lesson is to focus on how the team plays while th
 | REML | Restricted maximum likelihood |
 | RPS | Ranked probability score |
 
-: Statistical and organizational acronyms. {#tbl-acronyms}
+: Statistical and organizational acronyms.
 
 | Feature | What it measures | How it is computed |
-|:-----------------------|:-----------------------|:-----------------------|
+|:---|:---|:---|
 | Possession share | Control of the ball | Team passes / all passes |
 | Passes per possession | Patient build-up | Team passes / number of team possessions |
 | Long-ball share | Directness | Share of passes longer than 30 units |
@@ -1580,7 +1572,7 @@ For a national team coach, the lesson is to focus on how the team plays while th
 | Chance quality | Shot selection | Non-penalty xG per non-penalty shot |
 | Aerial duels won | Aerial strength | Aerial duels won / all aerial duels |
 
-: Tactical features used in Step 3. Each is computed over the full match, over level-score periods only, and separately while leading and trailing. {#tbl-features}
+: Tactical features used in Step 3. Each is computed over the full match, over level-score periods only, and separately while leading and trailing.
 
 ```{r}
 #| label: fig-outcomes

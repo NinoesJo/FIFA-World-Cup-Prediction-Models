@@ -1184,7 +1184,7 @@ tm %>%
 **Predictors a coach controls.** We aggregated the events of each team in each match into the style measures in @tbl-predictors. We chose them by asking what a coach actually decides on the training ground: whether to keep the ball, how quickly to move it forward, how and where to win it back, and how to attack. StatsBomb's pitch is 120 by 80 units (roughly yards), and every event is recorded from the acting team's point of view, so $x = 0$ is its own goal line. The final third is the third of the pitch nearest the opponent's goal ($x \ge 80$).
 
 | Predictor | How it is computed | What it captures |
-|:--|:--|:--|
+|:---|:---|:---|
 | Possession share | Team passes / all passes in the match | Does the team want to keep the ball? |
 | Directness | Share of passes longer than 30 yards ("long balls"); forward yards per pass | Patient build-up with short passes, or kicking long |
 | Pressing intensity (PPDA) | Passes allowed per defensive action: opponent passes in its own 60% of the pitch / our tackles, interceptions, fouls and challenges there (lower = more pressing) | How aggressively the team tries to win the ball back |
@@ -1193,7 +1193,7 @@ tm %>%
 | Chance quality | Non-penalty xG per non-penalty shot | Waiting for clear chances, or shooting from anywhere |
 | Aerial strength | Share of aerial duels won (two players competing for a ball in the air, usually with a header) | Used only in the crossing vs. aerial matchup |
 
-: Style predictors built from the event data. {#tbl-predictors}
+: Style predictors built from the event data.
 
 Two details come from how the game works. We leave penalties out of chance quality, because a penalty kick is awarded for a foul and has a fixed xG of about 0.78, so it says nothing about the chances a team created. And PPDA only counts actions in the opponent's 60% of the pitch, because winning the ball near your own goal is defending, not pressing.
 
@@ -1267,7 +1267,7 @@ To find out, we compared the classification methods from the course on the same 
 mc$cv_summary %>% kable(digits = 3)
 ```
 
-**The simplest model wins.** Ordinal logistic regression with the rank ratio as its only predictor reaches `r f3(rank_only$Accuracy)` accuracy and has the best log loss and RPS of all `r nrow(mc$cv_summary)` models (@tbl-model-comparison, @fig-model-comparison). The most accurate other model, `r best_other$Model`, reaches `r f3(best_other$Accuracy)`, but that gap of `r round(100 * (best_other$Accuracy - rank_only$Accuracy), 1)` percentage points is well inside sampling noise. With `r mc$n_matches` matches, the standard error of an accuracy near 0.52 is $\sqrt{0.52 \times 0.48 / `r mc$n_matches`} \approx$ `r f3(acc_se)`. Its probabilities are also worse. The most flexible models do clearly worse, down to `r f3(worst$Accuracy)` for `r worst$Model`, which is the bias-variance trade-off at work: with a few hundred matches, extra flexibility mostly fits noise. For reference, always predicting a win scores `r f3(mc$majority_acc)` and always picking the higher-ranked team scores `r f3(mc$favorite_acc)`. The rank-only model matches the second rule while also giving a probability for every outcome.
+**The simplest model wins.** Ordinal logistic regression with the rank ratio as its only predictor reaches `r f3(rank_only$Accuracy)` accuracy and has the best log loss and RPS of all `r nrow(mc$cv_summary)` models (@tbl-model-comparison, @fig-model-comparison). The most accurate other model, `r best_other$Model`, reaches `r f3(best_other$Accuracy)`, but that gap of `r round(100 * (best_other$Accuracy - rank_only$Accuracy), 1)` percentage points is well inside sampling noise. With `r mc$n_matches` matches, the standard error of an accuracy near 0.52 is $\sqrt{0.52 \times 0.48 / `r mc$n_matches`} \approx$`r f3(acc_se)`. Its probabilities are also worse. The most flexible models do clearly worse, down to`r f3(worst$Accuracy)` for `r worst$Model`, which is the bias-variance trade-off at work: with a few hundred matches, extra flexibility mostly fits noise. For reference, always predicting a win scores`r f3(mc$majority_acc)` and always picking the higher-ranked team scores `r f3(mc$favorite_acc)\`. The rank-only model matches the second rule while also giving a probability for every outcome.
 
 **Why accuracy stops near 52%.** Even in a nearly balanced match, ranks 20 and 21, the rank-only model gives a draw `r pct(even$Draw)` against `r pct(even$Win)` for a win and `r pct(even$Loss)` for a loss (@tbl-examples), so a draw is never the single most likely result and every draw counts as a miss. Accuracy is therefore roughly
 
@@ -1436,7 +1436,7 @@ For a national team coach, the lesson is to focus on how the team plays while th
 ## A. Glossary, data and exploratory analysis {.unnumbered}
 
 | Term | Meaning |
-|:--|:--|
+|:---|:---|
 | Aerial duel | Two players competing for a ball in the air, usually by heading it |
 | Back three / back four | A defense with three (or four) defenders across the back; a back three often becomes a back five when the wide players drop back |
 | Build-up | How a team moves the ball from its own half toward the opponent's goal |
@@ -1461,10 +1461,10 @@ For a national team coach, the lesson is to focus on how the team plays while th
 | Upset / favorite | A win by the lower-ranked team / the higher-ranked team |
 | xG (expected goals) | The probability that a shot becomes a goal, given where and how it was taken |
 
-: Soccer terms used in this paper. {#tbl-glossary}
+: Soccer terms used in this paper.
 
 | Acronym | Meaning |
-|:--|:--|
+|:---|:---|
 | AFCON, UEFA, FIFA | Africa Cup of Nations; Union of European Football Associations; Fédération Internationale de Football Association |
 | AIC | Akaike information criterion (fit penalized for model size; lower is better) |
 | CI, SD, OR | Confidence interval; standard deviation; odds ratio |
@@ -1477,10 +1477,10 @@ For a national team coach, the lesson is to focus on how the team plays while th
 | REML | Restricted maximum likelihood |
 | RPS | Ranked probability score |
 
-: Statistical and organizational acronyms. {#tbl-acronyms}
+: Statistical and organizational acronyms.
 
 | Feature | What it measures | How it is computed |
-|:--|:--|:--|
+|:---|:---|:---|
 | Possession share | Control of the ball | Team passes / all passes |
 | Passes per possession | Patient build-up | Team passes / number of team possessions |
 | Long-ball share | Directness | Share of passes longer than 30 units |
@@ -1496,7 +1496,7 @@ For a national team coach, the lesson is to focus on how the team plays while th
 | Chance quality | Shot selection | Non-penalty xG per non-penalty shot |
 | Aerial duels won | Aerial strength | Aerial duels won / all aerial duels |
 
-: Tactical features used in Step 3. Each is computed over the full match, over level-score periods only, and separately while leading and trailing. {#tbl-features}
+: Tactical features used in Step 3. Each is computed over the full match, over level-score periods only, and separately while leading and trailing.
 
 ```{r}
 #| label: fig-outcomes

@@ -11,3 +11,11 @@ lubridate
 knitr
 nlme
 mgcv
+VGAM
+jsonlite
+MASS
+nnet
+e1071
+randomForest
+gbm
+rpart

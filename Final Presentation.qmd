@@ -1,6 +1,7 @@
 ---
-title: "Does Play Style Win Matches?"
-subtitle: "Modeling manager-controllable tactics in international soccer"
+title: "How Should a National Team Play?"
+subtitle: "Tactics, team quality and results at international tournaments"
+author: "Darrick Zhang and Johan Espino"
 format:
   revealjs:
     theme: simple
@@ -54,136 +55,20 @@ style_labels <- c(
 
 result_colors <- c(Loss = "#c0504d", Draw = "#9e9e9e", Win = "#4f81bd")
 
-# Saved results from model_comparison.qmd and tactical_models.qmd
-mc <- readRDS("results_model_comparison.rds")
-tr <- readRDS("results_tactical_models.rds")
+# All model results come from the final written report (render it first), so the
+# slides show exactly the same numbers as the paper
+res <- readRDS("results_final_report.rds")
+mc  <- res$mc
+tr  <- res$tr
+s1  <- res$s1
+gam_final <- s1$gam_final
+oof_pred  <- s1$oof_pred
+best      <- s1$best
 
 style_long <- tm %>%
   select(match_id, team, result, score, all_of(names(style_labels))) %>%
   pivot_longer(all_of(names(style_labels)), names_to = "variable") %>%
   mutate(variable = factor(variable, levels = names(style_labels)))
-```
-
-```{r gam-data}
-ranked <- read_csv("team_match_stats_ranked.csv", show_col_types = FALSE) %>%
-  mutate(result   = factor(result, levels = c("Loss", "Draw", "Win")),
-         log_ppda = log(ppda))
-
-gam_style_vars <- c("possession_share", "long_ball_pct", "log_ppda", "pressing_height",
-                    "crosses_per100_ft", "npxg_per_shot", "aerial_win_pct")
-
-# One row per match (Team A = the listed home side) with pre-match style profiles.
-# A profile is the mean of the team's earlier matches in the tournament, shrunk
-# toward the overall mean with strength m.
-make_match_data <- function(m) {
-  overall <- colMeans(ranked[gam_style_vars], na.rm = TRUE)
-
-  profiles <- ranked %>%
-    arrange(match_date, match_id) %>%
-    group_by(tournament, team) %>%
-    mutate(across(all_of(gam_style_vars), function(x) {
-      prior_sum <- lag(cumsum(replace_na(x, 0)), default = 0)
-      prior_n   <- lag(cumsum(!is.na(x)), default = 0)
-      (prior_sum + m * overall[cur_column()]) / (prior_n + m)
-    }, .names = "p_{.col}")) %>%
-    ungroup() %>%
-    select(match_id, team, starts_with("p_"))
-
-  ranked %>%
-    filter(is_home) %>%
-    select(match_id, tournament, match_date, stage, team, opponent, result, rank_diff) %>%
-    left_join(profiles, by = c("match_id", "team")) %>%
-    left_join(rename_with(profiles, ~ sub("^p_", "o_", .x), starts_with("p_")),
-              by = c("match_id", "opponent" = "team")) %>%
-    mutate(
-      y            = as.integer(result),          # 1 = Loss, 2 = Draw, 3 = Win
-      d_possession = p_possession_share  - o_possession_share,
-      d_direct     = p_long_ball_pct     - o_long_ball_pct,
-      d_ppda       = p_log_ppda          - o_log_ppda,
-      d_height     = p_pressing_height   - o_pressing_height,
-      d_cross      = p_crosses_per100_ft - o_crosses_per100_ft,
-      d_quality    = p_npxg_per_shot     - o_npxg_per_shot
-    )
-}
-
-fit_ogam <- function(data, gamma, matchup) {
-  f <- y ~ s(rank_diff, k = 4) + s(d_possession, k = 4) + s(d_direct, k = 4) +
-    s(d_ppda, k = 4) + s(d_height, k = 4) + s(d_cross, k = 4) + s(d_quality, k = 4)
-  if (matchup) {
-    f <- update(f, . ~ . + ti(p_long_ball_pct, o_pressing_height, k = 3) +
-                  ti(p_crosses_per100_ft, o_aerial_win_pct, k = 3))
-  }
-  gam(f, family = ocat(R = 3), data = data, method = "REML",
-      select = TRUE, gamma = gamma)
-}
-
-# Scoring rules for an n x 3 matrix of probabilities p and outcomes y in 1:3
-log_loss <- function(p, y) -mean(log(pmax(p[cbind(seq_along(y), y)], 1e-12)))
-rps <- function(p, y) {
-  observed <- outer(y, 1:3, "<=") * 1
-  mean(rowSums((t(apply(p, 1, cumsum)) - observed)^2) / 2)
-}
-accuracy <- function(p, y) mean(max.col(p, ties.method = "first") == y)
-```
-
-```{r gam-cv}
-#| cache: true
-# Stratified 10-fold CV: the same folds are used for every candidate model
-set.seed(2026)
-K <- 10
-match_base <- make_match_data(1)
-fold_id <- integer(nrow(match_base))
-for (lv in levels(match_base$result)) {
-  idx <- which(match_base$result == lv)
-  fold_id[idx] <- sample(rep(1:K, length.out = length(idx)))
-}
-folds <- tibble(match_id = match_base$match_id, fold = fold_id)
-y_obs <- match_base$y
-
-# Out-of-fold probabilities for one combination of tuning parameters
-cv_ogam <- function(m, gamma, matchup) {
-  d <- make_match_data(m) %>% left_join(folds, by = "match_id")
-  p <- matrix(NA_real_, nrow(d), 3)
-  for (j in 1:K) {
-    fit <- fit_ogam(d[d$fold != j, ], gamma, matchup)
-    p[d$fold == j, ] <- predict(fit, newdata = d[d$fold == j, ], type = "response")
-  }
-  p
-}
-
-cv_results <- expand_grid(m = c(1, 3, 6), gamma = c(1, 1.5, 3),
-                          matchup = c(FALSE, TRUE)) %>%
-  mutate(oof      = pmap(list(m, gamma, matchup), cv_ogam),
-         log_loss = map_dbl(oof, log_loss, y = y_obs),
-         rps      = map_dbl(oof, rps, y = y_obs),
-         accuracy = map_dbl(oof, accuracy, y = y_obs)) %>%
-  arrange(log_loss)
-
-# Benchmarks on the same folds: outcome frequencies only, and FIFA rank only
-p_freq <- p_rank <- matrix(NA_real_, nrow(match_base), 3)
-for (j in 1:K) {
-  train <- match_base[fold_id != j, ]
-  test  <- match_base[fold_id == j, ]
-  p_freq[fold_id == j, ] <- matrix(prop.table(table(train$result)),
-                                   nrow(test), 3, byrow = TRUE)
-  rank_fit <- gam(y ~ rank_diff, family = ocat(R = 3), data = train, method = "REML")
-  p_rank[fold_id == j, ] <- predict(rank_fit, newdata = test, type = "response")
-}
-```
-
-```{r gam-final}
-best  <- cv_results %>% slice(1)
-p_gam <- best$oof[[1]]
-
-match_data <- make_match_data(best$m)
-gam_final  <- fit_ogam(match_data, best$gamma, best$matchup)
-theta_hat  <- gam_final$family$getTheta(TRUE)
-
-oof_pred <- match_base %>%
-  select(match_id, tournament, match_date, stage, team, opponent, result) %>%
-  mutate(p_loss = p_gam[, 1], p_draw = p_gam[, 2], p_win = p_gam[, 3],
-         predicted = factor(c("Loss", "Draw", "Win")[max.col(p_gam, ties.method = "first")],
-                            levels = c("Loss", "Draw", "Win")))
 ```
 
 ## The coach's problem
@@ -538,28 +423,22 @@ There are three things REML can't choose, so we tuned them with stratified 10-fo
 ## Cross-validation results
 
 ```{r tab-gam-compare}
-tibble(
-  Model = c("Outcome frequencies only", "Ordinal logit, FIFA rank only",
-            "Ordinal GAM (tuned)"),
-  probs = list(p_freq, p_rank, p_gam)
-) %>%
-  mutate(`Log loss` = map_dbl(probs, log_loss, y = y_obs),
-         RPS        = map_dbl(probs, rps, y = y_obs),
-         Accuracy   = map_dbl(probs, accuracy, y = y_obs)) %>%
-  select(-probs) %>%
-  kable(digits = 4)
+s1$step1_tab %>% kable(digits = 4)
 ```
 
 - Cross-validation chose $m$ = `r best$m`, $\gamma$ = `r best$gamma` and `r if_else(best$matchup, "kept", "dropped")` the matchup terms.
-- The tuning combinations are close: log loss ranges from `r sprintf("%.3f", min(cv_results$log_loss))` to `r sprintf("%.3f", max(cv_results$log_loss))`.
-- Both models clearly beat guessing from outcome frequencies, but **style adds very little beyond FIFA rank**.
+- The tuning combinations are close: log loss ranges from `r sprintf("%.3f", s1$cv_range[1])` to `r sprintf("%.3f", s1$cv_range[2])`.
+- Both models clearly beat guessing from outcome frequencies, but **style adds very little beyond FIFA rank**: same accuracy, nearly the same log loss.
+- Quality enters here as the plain rank difference; from Step 2 on we switch to the log rank ratio, which fits better.
 
 ::: notes
 *(\~1.5 min)*
 
 Here's how it did. The first row just predicts the overall frequencies of wins, draws and losses for every match. The second is an ordinal model with only FIFA rank. The third is our tuned GAM.
 
-Cross-validation chose m equals `r best$m`, gamma equals `r best$gamma`, and `r if_else(best$matchup, "kept", "dropped")` the matchup terms. Both real models clearly beat guessing from frequencies. But the GAM is barely better than FIFA rank on its own.
+Cross-validation chose m equals `r best$m`, gamma equals `r best$gamma`, and `r if_else(best$matchup, "kept", "dropped")` the matchup terms. Both real models clearly beat guessing from frequencies. But the GAM is barely better than FIFA rank on its own. It has exactly the same accuracy, `r sprintf("%.3f", s1$step1_tab$Accuracy[3])`, which tells you style almost never changes which result is most likely.
+
+One detail for later. This first model measures quality with the plain rank difference, which was the obvious first choice. When we compared that to the log of the rank ratio, the log ratio fit better, with an AIC of `r round(mc$strength_aic[["lrr"]], 1)` against `r round(mc$strength_aic[["rank_diff"]], 1)`, so from step two on we use the log ratio. That switch, plus averaging over five rounds of cross-validation instead of one, is why the rank-only accuracy is `r sprintf("%.3f", s1$step1_tab$Accuracy[2])` here and a bit higher on the next slides.
 
 So the headline from step one is simple: team quality does almost all of the predictive work, and style adds very little.
 :::
@@ -604,7 +483,7 @@ This shows what the GAM actually kept. In the table, edf is the effective degree
 
 The only things that survive are team quality, the top plot, and a weak effect of pressing intensity, the bottom plot. The whole model explains `r round(100 * summary(gam_final)$dev.expl, 1)` percent of the deviance, which tells you how noisy a single soccer match is.
 
-*(If asked: the cut points are `r round(theta_hat[1], 2)`, fixed, and `r round(theta_hat[2], 2)`.)*
+*(If asked: the cut points are `r round(s1$theta_hat[1], 2)`, fixed, and `r round(s1$theta_hat[2], 2)`.)*
 :::
 
 ## Predictions for recent matches
@@ -651,21 +530,13 @@ Rows are predictions, columns are actual results. Draws were predicted `r sum(oo
 **A what-if for a coach**
 
 ```{r tab-gam-whatif}
-whatif <- match_data %>%
-  summarise(across(c(starts_with("p_"), starts_with("o_")), mean)) %>%
-  mutate(rank_diff = 10, d_possession = 0, d_direct = 0, d_height = 0,
-         d_cross = 0, d_quality = 0) %>%
-  expand_grid(Scenario = c("Same pressing", "Team A presses more")) %>%
-  mutate(d_ppda = if_else(Scenario == "Same pressing", 0, log(0.8)))
-
-whatif_p <- predict(gam_final, newdata = whatif, type = "response")
-
-tibble(Scenario = whatif$Scenario, `P(Loss)` = whatif_p[, 1],
-       `P(Draw)` = whatif_p[, 2], `P(Win)` = whatif_p[, 3]) %>%
+whatif_p <- s1$whatif_p
+tibble(Scenario = c("Same pressing", "Presses 1 SD more", "Presses far more (20%)"),
+       `P(Loss)` = whatif_p[, 1], `P(Draw)` = whatif_p[, 2], `P(Win)` = whatif_p[, 3]) %>%
   kable(digits = 2)
 ```
 
-Team A is ranked 10 places higher, with identical styles except a 20% lower PPDA in the second row.
+Team A is ranked 10 places higher; only the pressing profile differs. A 1-SD gap is realistic (PPDA `r round(100 * (1 - exp(-s1$sd_ppda)))`% lower); a 20% gap happens in only `r round(100 * s1$ppda_20_share)`% of matches.
 :::
 :::::
 
@@ -674,7 +545,7 @@ Team A is ranked 10 places higher, with identical styles except a 20% lower PPDA
 
 On the left is the confusion matrix. Rows are what we predicted, columns are what actually happened. Notice that draws were predicted only `r sum(oof_pred$predicted == "Draw")` times in `r nrow(oof_pred)` matches. That's because a draw is almost never the single most likely outcome.
 
-On the right is a what-if a coach might ask. Team A is ranked 10 places higher and everything else is equal, except that in the second row Team A presses 20 percent harder. The win probability goes from `r round(whatif_p[1, 3], 2)` to `r round(whatif_p[2, 3], 2)`. That's an association, not a promise.
+On the right is a what-if a coach might ask. Team A is ranked 10 places higher and everything else is equal except how hard it presses, which was the only style term the model kept any of. If Team A's pressing profile is one standard deviation more intense than the opponent's, which is a realistic gap, its win probability goes from `r round(whatif_p[1, 3], 2)` to `r round(whatif_p[2, 3], 2)`, about `r round(100 * (whatif_p[2, 3] - whatif_p[1, 3]))` points. Even a huge gap, a 20 percent lower PPDA, which only about `r round(100 * s1$ppda_20_share)` percent of matches reach, only gets it to `r round(whatif_p[3, 3], 2)`. These are in-sample numbers from a curve that barely helps out of sample, so it's an association, not a promise.
 
 So at this point we had two possible explanations. Either the GAM was the wrong model, or there just isn't much left to predict once you know how good the teams are. That's step two.
 :::
@@ -805,18 +676,18 @@ tr$ors %>%
   theme(legend.position = "bottom")
 ```
 
-At equal rank, +1 SD **dominance** while level: odds × `r round(tr$dom_lvl$OR, 2)`. +1 SD **chance quality**: × `r round(tr$qual_lvl$OR, 2)`. Over the full match (grey), dominance vanishes and crossing looks harmful: both are game-state artifacts.
+At equal rank, +1 SD **dominance** while level: odds × `r round(tr$dom_lvl$OR, 2)`. +1 SD **chance quality**: × `r round(tr$qual_lvl$OR, 2)`. Over the full match (grey), dominance vanishes and crossing looks harmful: both are game-state artifacts. Both effects pass a Bonferroni correction for 7 tactics (p \< 0.007).
 
 ::: notes
 *(\~2 min)*
 
 This is the key slide. Each point is an odds ratio from the ordinal model, per standard deviation. Grey uses the whole match, blue uses only level-score play, on the same matches.
 
-Look at dominance first. Over the whole match, in grey, it looks like it doesn't matter, an odds ratio of `r round(tr$dom_full$OR, 2)`. Measured while level, in blue, being one standard deviation more dominant than your opponent, at the same FIFA rank, multiplies your odds of a better result by `r round(tr$dom_lvl$OR, 2)`, with a confidence interval from `r round(tr$dom_lvl$lo, 2)` to `r round(tr$dom_lvl$hi, 2)`. Chance quality matters too, at `r round(tr$qual_lvl$OR, 2)`.
+Look at dominance first. Over the whole match, in grey, it looks like it doesn't matter, an odds ratio of `r round(tr$dom_full$OR, 2)`. Measured while level, in blue, being one standard deviation more dominant than your opponent, at the same FIFA rank, multiplies your odds of a better result by `r round(tr$dom_lvl$OR, 2)`, with a confidence interval from `r round(tr$dom_lvl$lo, 2)` to `r round(tr$dom_lvl$hi, 2)`. Chance quality matters too, at `r round(tr$qual_lvl$OR, 2)`. We tested seven tactics, so one small p-value could be luck, but both of these pass a Bonferroni correction. Chance quality is the closest measure to scoring itself, so we read it more as a reminder that where you shoot from matters than as a discovery. Dominance is the more useful finding for a coach.
 
 Now look at crossing. Over the whole match it looks harmful, `r round(tr$cross_full$OR, 2)`, but while level that goes away, `r round(tr$cross_lvl$OR, 2)`. That was game state too: teams that are behind cross a lot. So the score was hiding a real effect and creating a fake one.
 
-We checked this a few ways. It holds with a 10- or 30-minute cut-off instead of 20, the proportional odds assumption isn't rejected, and the matchup interactions from our proposal weren't significant.
+We checked this a few ways. It holds with a 10- or 30-minute cut-off instead of 20, the proportional odds assumption isn't rejected, and the matchup interactions from our proposal weren't significant, with a p-value of `r round(tr$int_p, 3)`. That's weak evidence at best that the best style depends on the opponent's style.
 :::
 
 ## Three different models agree
@@ -847,7 +718,44 @@ We didn't want this to hang on one model, so we checked it with two more. These 
 
 All three models, the ordinal logit, the GAM and the radial SVM, rise together for dominance and chance quality, and stay flat for patient build-up. In the ordinal model, going from one standard deviation *less* dominant to one *more* dominant takes the win probability from `r round(tr$pd_range$"x-1"[tr$pd_range$Model == "Ordinal logit"], 2)` to `r round(tr$pd_range$x1[tr$pd_range$Model == "Ordinal logit"], 2)`.
 
-The GAM, with its selection penalty, keeps only dominance and chance quality, and both are close to straight lines. The SVM's weights and its permutation importance rank the same features first. Out of sample, the three models are within noise of each other, so the readable ordinal model doesn't lose much.
+The GAM, with its selection penalty, keeps only dominance and chance quality, and both are close to straight lines. The SVM's weights and its permutation importance rank the same features first. Out of sample, the three models are within noise of each other, so the readable ordinal model doesn't lose much. *(If asked why FIFA rank alone only gets `r sprintf("%.3f", tr$cv_table$Accuracy[2])` on these matches: they're harder to call. `r round(100 * tr$draw_rate)` percent are draws, against `r round(100 * mc$draw_share)` percent overall, because a goalless draw is level all game while a match with an early goal drops out.)*
+:::
+
+## Reading the model as chances of a loss, draw or win
+
+```{r plot-gam-probs}
+#| fig-height: 4.2
+lc <- res$lvl_curves
+lc_get <- function(v, x, col) lc[[col]][lc$variable == v & abs(lc$x - x) < 1e-8]
+lc %>%
+  filter(variable %in% c("lrr", "d_dominance", "d_npxg_per_shot")) %>%
+  pivot_longer(c(Loss, Draw, Win), names_to = "Result", values_to = "p") %>%
+  mutate(Result = factor(Result, levels = c("Win", "Draw", "Loss")),
+         variable = factor(tr$tactic_labels[sub("^d_", "", variable)],
+                           levels = tr$tactic_labels[c("lrr", "dominance", "npxg_per_shot")])) %>%
+  ggplot(aes(x, p, fill = Result)) +
+  geom_area(color = "white", linewidth = 0.3) +
+  facet_wrap(~ variable) +
+  scale_fill_manual(values = result_colors) +
+  scale_y_continuous(labels = scales::percent) +
+  labs(x = "Team A minus Team B (tactics in SD; FIFA rank as log rank ratio)", y = "Probability for Team A", fill = NULL) +
+  theme(legend.position = "bottom")
+```
+
+Level-score ordinal GAM, two equally ranked teams, one predictor moved at a time. Even teams: **draw `r round(100 * lc_get("lrr", 0, "Draw"))`%** is the most likely result. ±1 SD dominance: win **`r round(100 * lc_get("d_dominance", -1, "Win"))`% → `r round(100 * lc_get("d_dominance", 1, "Win"))`%**.
+
+::: notes
+*(\~1.5 min)*
+
+Odds ratios are hard to picture, and an ordinal model really predicts three probabilities at once. So here we turned the level-score GAM back into the chance of a loss, a draw and a win. We take two equally ranked teams that are equal on everything, move one predictor at a time, and predict. At each point, the heights of the red, grey and blue bands are the chances of a loss, a draw and a win, so they always add up to 100 percent.
+
+Three things to notice. First, when the teams are even, the most likely result is a draw, at `r round(100 * lc_get("lrr", 0, "Draw"))` percent. A predictor pushes probability from loss to win, and the draw sits in the middle, so a draw is only the favorite when the teams are close.
+
+Second, dominance mostly trades losses for wins. Going from one standard deviation less dominant to one more takes the win chance from `r round(100 * lc_get("d_dominance", -1, "Win"))` to `r round(100 * lc_get("d_dominance", 1, "Win"))` percent, and the loss chance from `r round(100 * lc_get("d_dominance", -1, "Loss"))` down to `r round(100 * lc_get("d_dominance", 1, "Loss"))`, while the draw barely moves. Chance quality looks almost the same.
+
+Third, and this surprised us: once you know the level-score tactics, FIFA rank does much less. Better teams tend to be the dominant side, so dominance is soaking up part of the quality gap. We come back to that in the limitations.
+
+The other five tactics, patient build-up, counter-attacks, set pieces, crossing and headers, give completely flat bands, so a slow-building team and a counter-attacking team do about equally well if they're equally dominant. How a team moves the ball matters less than where the ball ends up.
 :::
 
 ## Does the starting formation matter?
@@ -858,9 +766,9 @@ tr$form_tests %>%
   kable(digits = 3)
 ```
 
-- Raw results differ a lot by formation (3-5-2 teams lost most of their matches), but **weaker teams choose back threes**.
+- Raw results differ a lot by formation (3-5-2 teams lost most of their matches), and coaches often pick a back three to make a weaker team harder to break down.
 - With FIFA rank in the model: back three odds ratio `r round(tr$b3_or[1], 2)` (95% CI `r round(tr$b3_or[2], 2)` to `r round(tr$b3_or[3], 2)`), not significant; formation groups raise the AIC.
-- With level-score tactics: formation groups fit better in sample, but **not out of sample** (CV log loss `r sprintf("%.3f", tr$form_cv$without)` vs. `r sprintf("%.3f", tr$form_cv$with)`), and dominance is unchanged.
+- With level-score tactics: formation groups fit better in sample, but **not out of sample** (CV log loss `r sprintf("%.3f", tr$form_cv$without)` vs. `r sprintf("%.3f", tr$form_cv$with)`), and dominance stays strong (OR `r round(tr$dom_with_form, 2)` with formations vs. `r round(tr$dom_lvl$OR, 2)` without).
 
 **Weak, inconsistent evidence for formation; how a team plays is the stronger signal.**
 
@@ -869,9 +777,9 @@ tr$form_tests %>%
 
 A natural question is whether the starting formation matters. We added it to the model as a category, the seven most common formations plus "other," for both teams, and also as a simple back three versus back four.
 
-In the raw data it looks like formation matters a lot. Teams playing a 3-5-2 lost most of their games. But weaker teams tend to choose a back three. Once FIFA rank is in the model, a back three has an odds ratio of `r round(tr$b3_or[1], 2)`, which isn't significant, and the full set of formations makes the AIC worse.
+In the raw data it looks like formation matters a lot. Teams playing a 3-5-2 lost most of their games. Part of that could be quality, since coaches often pick a back three to make a weaker team harder to break down. Once FIFA rank is in the model, a back three has an odds ratio of `r round(tr$b3_or[1], 2)`, which isn't significant, and the full set of formations makes the AIC worse.
 
-Inside the level-score model the formation groups do fit a little better in sample. But that comes mostly from the *opponent's* formation, which doesn't make much football sense, and it doesn't hold up out of sample. The dominance effect also doesn't change. So the evidence for formation is weak and inconsistent. How a team plays tells you more than the shape it lines up in.
+Inside the level-score model the formation groups do fit a little better in sample. But that comes mostly from the *opponent's* formation, which doesn't make much football sense, and it doesn't hold up out of sample. And adding formations doesn't weaken the dominance effect: its odds ratio is `r round(tr$dom_with_form, 2)` with formations and `r round(tr$dom_lvl$OR, 2)` without. So the evidence for formation is weak and inconsistent. How a team plays tells you more than the shape it lines up in.
 :::
 
 ## Does changing course after going behind help?
@@ -913,14 +821,36 @@ Teams definitely do change. Trailing teams switch formation `r round(sh_get("Tra
 
 To get around that we used a landmark design. We looked at what each team did in the 15 minutes right after it conceded, and only compared the `r tr$n_episodes` teams that were still behind at that point.
 
-What predicts a comeback is quality and time left. Only `r round(100 * tr$comeback_rate)` percent of these teams avoided defeat, and no style shift or formation change was clearly linked to it. The intervals are wide, so we can't rule out an effect either way. But every trailing team pushes forward, so pushing forward isn't an advantage on its own.
+What predicts a comeback is quality and time left. Only `r round(100 * tr$comeback_rate)` percent of these teams avoided defeat, and no style shift or formation change was clearly linked to it. The intervals are wide, so we can't rule out an effect either way. Higher-ranked teams came back more often, and the later a team went behind, the less likely a comeback. But trailing teams push forward as a rule, so pushing forward isn't an edge over other trailing teams.
+:::
+
+## One model for each question
+
+| Question | Final model | Answer |
+|----|----|----|
+| Who will win, before kickoff? | Ordinal logit on the log rank ratio | `r round(100 * mc$cv_summary$Accuracy[mc$cv_summary$Model == "Ordinal logistic (FIFA rank only)"])`% accuracy, calibrated; style adds nothing |
+| Does the score change how teams play? | Regression with a fixed effect per team-match | Yes: a `r round(tr$lead_trail_swing, 1)` SD swing, more than the quality gap |
+| Which tactics go with winning? | Ordinal logit on level-score tactics | Dominance (OR `r round(tr$dom_lvl$OR, 2)`), chance quality (OR `r round(tr$qual_lvl$OR, 2)`) |
+| Do flexible models find more? | Ordinal GAM; radial SVM | Same three predictors, no clear gain |
+| Does the starting formation matter? | Level-score ordinal logit + formations | Better in sample, worse out of sample |
+| Does reacting after conceding help? | Landmark logistic regression | Only rank and time left matter |
+
+::: notes
+*(\~1.5 min)*
+
+So instead of one big model, we ended up with a model for each question, and this table pulls them together.
+
+To forecast a match before kickoff, the best model is the simplest: an ordinal logit on the FIFA rank ratio. To see how the score changes play, a regression that compares each team with itself in the same match. To find which tactics go with winning, the ordinal logit on level-score tactics, which is our main result: dominance and chance quality. The GAM and the SVM are there to check that result, and they agree with it. Adding formations helps in sample but not out of sample. And for comebacks, the landmark model says only quality and time left matter.
+
+Each of these is the simplest model that answers its question honestly, and that's the main thing we'd want you to remember about how we approached this.
 :::
 
 ## Limitations
 
 - **Small sample.** 314 matches, fewer with enough level play or still trailing after 15 minutes: modest effects may go undetected.
 - **Association, not causation.** Measuring tactics while level removes the score as a confounder, but teams still adapt to opponents for reasons we cannot see.
-- **In-match tactics explain, they do not forecast.** Pre-match style profiles, the only forecasting option, are noisy.
+- **Style and quality overlap.** Better teams dominate: the rank OR falls from `r round(exp(mc$beta), 2)` alone to `r round(tr$ors$OR[tr$ors$Model == "Level score only" & tr$ors$term == "lrr"], 2)` with level-score tactics.
+- **Selected sample.** Level-score matches lean toward cagey games (`r round(100 * tr$draw_rate)`% draws vs. `r round(100 * mc$draw_share)`%); matches treated as independent.
 - **Different tournaments** (climate, travel, squad depth), and **proportional odds** assumed (not rejected, limited power).
 - **Not included:** injuries and lineups, reasons for substitutions, bookmaker odds.
 
@@ -931,7 +861,9 @@ There are some limitations to keep in mind. First, the sample is small: 314 matc
 
 Second, this is association, not causation. Measuring tactics while level removes the score as a confounder, but teams still adapt to their opponents for reasons we can't see.
 
-Third, our tactical models use how teams actually played, so they explain results, they don't forecast them. The pre-match profiles we'd need for forecasting are noisy. The rest are on the slide.
+Third, holding FIFA rank fixed doesn't fully separate style from quality. Better teams tend to be the dominant side. On its own, the rank ratio has an odds ratio of `r round(exp(mc$beta), 2)`, but with level-score tactics in the model it drops to `r round(tr$ors$OR[tr$ors$Model == "Level score only" & tr$ors$term == "lrr"], 2)`. So part of the dominance effect may really be quality that the ranking misses, or a team just having a good day.
+
+Fourth, the level-score sample is selected. Matches with an early goal drop out, so it leans toward cagey games, with `r round(100 * tr$draw_rate)` percent draws against `r round(100 * mc$draw_share)` percent overall. And our standard errors treat matches as independent, even though the same team plays several times in a tournament. The rest are on the slide.
 :::
 
 ## Future directions
@@ -953,17 +885,18 @@ If we kept going, the first thing we'd do is get more data. StatsBomb has free c
 - **Full-match statistics mislead,** because the score changes how teams play by more than the typical gap between favorite and underdog.
 - **While the score is level, style matters:** at equal quality, **dominance** and **chance quality** go with winning, and three different models agree.
 - **Formation and reactions matter less:** evidence for the starting shape is weak and does not hold out of sample, and changing course after conceding does not clearly help.
+- **Each question got its own model,** and the simplest honest one won each time.
 
 > For a coach: win the game while it is level, by controlling the ball and territory and creating good chances.
 
 **Questions?**
 
 ::: notes
-*(\~1 min. Total running time is about 25 minutes at this pace.)*
+*(\~1 min. Total running time is about 28 minutes at this pace.)*
 
 To wrap up: if you want to forecast a match, team quality is almost everything, and draws cap accuracy at around 52 percent. Full-match statistics are misleading, because the score changes how teams play more than the quality gap does.
 
-But while the score is level, style does matter. At equal quality, being the more dominant side and creating better chances go with winning, and three different models agree on that. The starting formation, and changes made after conceding, matter much less.
+But while the score is level, style does matter. At equal quality, being the more dominant side and creating better chances go with winning, and three different models agree on that. The starting formation, and changes made after conceding, matter much less. And rather than one model for everything, each question got its own model, and the simplest honest one won each time.
 
 So if we had one sentence for a coach, it would be: win the game while it's still level, by controlling the ball and the territory and creating good chances.
 

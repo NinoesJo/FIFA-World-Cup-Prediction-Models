@@ -1188,6 +1188,14 @@ zeta <- mc$coef_tab$Estimate[2:3]
 rank_curve <- tibble(variable = "lrr", x = seq(-3, 3, by = 0.05)) %>%
   mutate(Loss = plogis(zeta[1] - mc$beta * x), Win = 1 - plogis(zeta[2] - mc$beta * x), Draw = 1 - Loss - Win)
 rc_get <- function(x, col) rank_curve[[col]][abs(rank_curve$x - x) < 1e-8]
+
+# Save the results so the final presentation shows exactly the same numbers
+saveRDS(list(mc = mc, tr = tr, eda = eda, lvl_curves = lvl_curves, rank_curve = rank_curve,
+             s1 = list(step1_tab = step1_tab, best = best %>% select(-oof), cv_range = range(cv_results$log_loss),
+                       gam_final = gam_final, theta_hat = theta_hat, oof_pred = oof_pred,
+                       whatif = whatif, whatif_p = whatif_p, sd_ppda = sd_ppda,
+                       ppda_20_share = ppda_20_share, ppda_edf = ppda_edf)),
+        "results_final_report.rds")
 ```
 
 **Abstract.** A national team coach has a few days to prepare for opponents the team has rarely played, so the useful question is not which team is better but how to play. Using StatsBomb event data for all `r eda$n` men's international tournament matches from 2018 to 2024, we ask whether a team's playing style is related to its result once team quality, measured by FIFA rank, is held fixed. Before kickoff it barely matters: none of the `r nrow(mc$cv_summary)` classifiers we tried beat a one-variable ordinal logistic model on the FIFA rank ratio, which is right `r pct(rank_only$Accuracy)` of the time. The reason style looks useless is that the score shapes style. When we measure tactics only while the score is level, two things go with winning at equal quality: being the more dominant side (odds ratio `r f2(tr$dom_lvl$OR)` per standard deviation) and creating better chances (odds ratio `r f2(tr$qual_lvl$OR)`). The starting formation, and changes made after conceding, show no clear link with results.

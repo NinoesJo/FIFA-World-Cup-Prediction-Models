@@ -2,7 +2,7 @@
 title: "How Should a National Team Play? Tactics, Team Quality and Results at International Tournaments"
 author:
   - Darrick Zhang
-  - Johan Espino
+  - Johan Nino Espino
 date: "12/12/2026"
 date-format: "MM/DD/YYYY"
 format:

@@ -1188,6 +1188,14 @@ zeta <- mc$coef_tab$Estimate[2:3]
 rank_curve <- tibble(variable = "lrr", x = seq(-3, 3, by = 0.05)) %>%
   mutate(Loss = plogis(zeta[1] - mc$beta * x), Win = 1 - plogis(zeta[2] - mc$beta * x), Draw = 1 - Loss - Win)
 rc_get <- function(x, col) rank_curve[[col]][abs(rank_curve$x - x) < 1e-8]
+
+# Save the results so the final presentation shows exactly the same numbers
+saveRDS(list(mc = mc, tr = tr, eda = eda, lvl_curves = lvl_curves, rank_curve = rank_curve,
+             s1 = list(step1_tab = step1_tab, best = best %>% select(-oof), cv_range = range(cv_results$log_loss),
+                       gam_final = gam_final, theta_hat = theta_hat, oof_pred = oof_pred,
+                       whatif = whatif, whatif_p = whatif_p, sd_ppda = sd_ppda,
+                       ppda_20_share = ppda_20_share, ppda_edf = ppda_edf)),
+        "results_final_report.rds")
 ```
 
 **Abstract.** A national team coach has a few days to prepare for opponents the team has rarely played, so the useful question is not which team is better but how to play. Using StatsBomb event data for all `r eda$n` men's international tournament matches from 2018 to 2024, we ask whether a team's playing style is related to its result once team quality, measured by FIFA rank, is held fixed. Before kickoff it barely matters: none of the `r nrow(mc$cv_summary)` classifiers we tried beat a one-variable ordinal logistic model on the FIFA rank ratio, which is right `r pct(rank_only$Accuracy)` of the time. The reason style looks useless is that the score shapes style. When we measure tactics only while the score is level, two things go with winning at equal quality: being the more dominant side (odds ratio `r f2(tr$dom_lvl$OR)` per standard deviation) and creating better chances (odds ratio `r f2(tr$qual_lvl$OR)`). The starting formation, and changes made after conceding, show no clear link with results.
@@ -1227,17 +1235,15 @@ tm %>%
 
 **Predictors a coach controls.** First we had to decide what "play style" means. A team's formation, the way its ten outfield players are arranged on the pitch, is the most visible choice, but it is not enough. So with our pre-existing knowledge we built and decided on predictors that are important for coaches and our given problem. We aggregated the events of each team in each match into the style measures in @tbl-predictors. We chose them by asking what a coach actually decides on the training ground: whether to keep the ball, how quickly to move it forward, how and where to win it back, and how to attack. StatsBomb's pitch is 120 by 80 units (roughly yards), and every event is recorded from the acting team's point of view, so $x = 0$ is its own goal line. The final third is the third of the pitch nearest the opponent's goal ($x \ge 80$).
 
-| Predictor | How it is computed | What it captures |
-|:---|:---|:---|
-| Possession share | Team passes / all passes in the match | Does the team want to keep the ball? |
-| Directness | Share of passes longer than 30 yards ("long balls"); forward yards per pass | Patient build-up with short passes, or kicking long |
-| Pressing intensity (PPDA) | Passes allowed per defensive action: opponent passes in its own 60% of the pitch / our tackles, interceptions, fouls and challenges there (lower = more pressing) | How aggressively the team tries to win the ball back |
-| Pressing height | Average distance from own goal of the team's pressures (a player closing down the opponent on the ball) | Pressing high up the pitch, or waiting near its own goal |
-| Crossing reliance | Crosses per 100 passes in the final third | Attacking down the sides and passing into the area in front of goal |
-| Chance quality | Non-penalty xG per non-penalty shot | Waiting for clear chances, or shooting from anywhere |
-| Aerial strength | Share of aerial duels won (two players competing for a ball in the air, usually with a header) | Used only in the crossing vs. aerial matchup |
-
-: Style predictors built from the event data.
+```{r}
+#| label: tbl-predictors
+#| tbl-cap: "Style predictors built from the event data."
+tibble(
+  `Predictor` = c("Possession share", "Directness", "Pressing intensity (PPDA)", "Pressing height", "Crossing reliance", "Chance quality", "Aerial strength"),
+  `How it is computed` = c("Team passes / all passes in the match", "Share of passes longer than 30 yards (\"long balls\"); forward yards per pass", "Passes allowed per defensive action: opponent passes in its own 60% of the pitch / our tackles, interceptions, fouls and challenges there (lower = more pressing)", "Average distance from own goal of the team's pressures (a player closing down the opponent on the ball)", "Crosses per 100 passes in the final third", "Non-penalty xG per non-penalty shot", "Share of aerial duels won (two players competing for a ball in the air, usually with a header)"),
+  `What it captures` = c("Does the team want to keep the ball?", "Patient build-up with short passes, or kicking long", "How aggressively the team tries to win the ball back", "Pressing high up the pitch, or waiting near its own goal", "Attacking down the sides and passing into the area in front of goal", "Waiting for clear chances, or shooting from anywhere", "Used only in the crossing vs. aerial matchup")
+) %>% kable()
+```
 
 Two details come from how the game works. We leave penalties out of chance quality, because a penalty kick is awarded for a foul and has a fixed xG of about 0.78, so it says nothing about the chances a team created. And PPDA (Passes Per Defensive Action, a metric that measures how many passes a team allows before making a defensive action such as a tackle, interception, challenge, or foul. It is used to quantify pressing intensity) only counts actions in the opponent's 60% of the pitch, because winning the ball near your own goal is defending, not pressing.
 
@@ -1480,16 +1486,26 @@ Only `r pct(tr$comeback_rate)` of these teams avoided defeat. Higher-ranked team
 
 We set out to learn whether playing style matters once team quality is accounted for. No single model could answer that, so we split it into smaller questions, each with its own model (@tbl-final-models). The Step 1 pre-match GAM is not listed because the rank-only model forecasts just as well.
 
-| Question | Final model | Predictors | What it tells us |
-|:---|:---|:---|:---|
-| Who will win, before kickoff? | Ordinal logistic regression | Log rank ratio only | Doubling the rank ratio multiplies the odds of a better result by `r f2(dbl_or[1])`; `r pct(rank_only$Accuracy)` accuracy, calibrated probabilities |
-| Does the score change how a team plays? | Linear regression with a fixed effect per team-match | Score state (leading, level, trailing) | The leading-to-trailing swing in dominance (`r round(tr$lead_trail_swing, 1)` SD) is larger than the favorite-underdog gap (`r round(tr$fav_gap, 1)` SD) |
-| Which tactics go with winning? | Ordinal logistic regression on level-score tactics | Log rank ratio + 7 tactic differences (SD) | Dominance (OR `r f2(tr$dom_lvl$OR)`) and chance quality (OR `r f2(tr$qual_lvl$OR)`); the other five are near 1 |
-| Do more flexible models find more? | Ordinal GAM with term selection; radial SVM | Same | Both keep only rank, dominance and chance quality, with gently curved effects (@fig-gam-probs); no clear accuracy gain |
-| Does the starting formation matter? | Level-score ordinal model + both teams' formations | Same + formation groups | Better in-sample fit, worse cross-validated log loss |
-| Does reacting after conceding help? | Logistic regression, landmark design | Rank, minute behind, 5 style shifts, formation change, substitution | Only rank and the time left matter |
-
-: Our final models and what each one tells us. Every predictor is interpreted in Appendix F.
+```{r}
+#| label: tbl-final-models
+#| tbl-cap: "Our final models and what each one tells us. Every predictor is interpreted in Appendix F."
+tibble(
+  Question = c("Who will win, before kickoff?", "Does the score change how a team plays?",
+               "Which tactics go with winning?", "Do more flexible models find more?",
+               "Does the starting formation matter?", "Does reacting after conceding help?"),
+  `Final model` = c("Ordinal logit", "Fixed-effects regression", "Ordinal logit, level-score tactics",
+                    "Ordinal GAM; radial SVM", "Ordinal logit + formations", "Landmark logistic regression"),
+  Predictors = c("Log rank ratio", "Score state", "Rank + 7 tactics", "Same", "Same + formations",
+                 "Rank, minute, style shifts, changes"),
+  `What it tells us` = c(
+    sprintf("Doubling the rank ratio multiplies the odds of a better result by %s; %s accuracy, calibrated probabilities", f2(dbl_or[1]), pct(rank_only$Accuracy)),
+    sprintf("The leading-to-trailing swing in dominance (%.1f SD) is larger than the favorite-underdog gap (%.1f SD)", tr$lead_trail_swing, tr$fav_gap),
+    sprintf("Dominance (OR %s) and chance quality (OR %s); the other five are near 1", f2(tr$dom_lvl$OR), f2(tr$qual_lvl$OR)),
+    "Both keep only rank, dominance and chance quality, with gently curved effects; no clear accuracy gain",
+    "Better in-sample fit, worse cross-validated log loss",
+    "Only rank and the time left matter")
+) %>% kable()
+```
 
 **Forecasting.** Before kickoff, quality is almost everything. Of the `r nrow(mc$cv_summary)` versions of the course's classification methods, none beat a one-variable ordinal model on the FIFA rank ratio, which predicts `r pct(rank_only$Accuracy)` of matches correctly and gives well-calibrated probabilities. Accuracy is capped near that level because a draw is never the single most likely result and upsets are common, and with `r eda$n` matches, more flexible models mostly add variance. Pre-match style profiles add nothing to that.
 
@@ -1511,68 +1527,33 @@ For a national team coach, the lesson is to focus on how the team plays while th
 
 ## A. Glossary, data and exploratory analysis {.unnumbered}
 
-| Term | Meaning |
-|:---|:---|
-| Aerial duel | Two players competing for a ball in the air, usually by heading it |
-| Back three / back four | A defense with three (or four) defenders across the back; a back three often becomes a back five when the wide players drop back |
-| Build-up | How a team moves the ball from its own half toward the opponent's goal |
-| Counter-attack | A fast attack launched right after winning the ball, before the opponent can reorganize |
-| Counter-pressing | Pressing immediately after losing the ball, to win it straight back |
-| Cross | A pass from the side of the pitch into the area in front of the goal |
-| Defensive line | The line formed by a team's defenders; a "high" line defends far from its own goal |
-| Equalizer | A goal that levels the score |
-| Extra time / penalty shootout | In a knockout match level after 90 minutes, 30 more minutes are played; if still level, players take turns shooting from 12 yards |
-| Field tilt | A team's share of all passes played in the final third; shows which team is pinning the other back |
-| Final third | The third of the pitch nearest the opponent's goal |
-| Formation | How the ten outfield players are arranged, written defenders-midfielders-forwards (e.g. 4-2-3-1) |
-| Group stage / knockout | First round of a tournament, three matches each with draws allowed / later rounds where the loser is eliminated |
-| Long ball | A pass of more than 30 yards, usually kicked forward in the air |
-| Possession | Having the ball; possession share is a team's share of all passes |
-| PPDA | Passes allowed per defensive action; lower means more intense pressing |
-| Pressing / pressure | Closing down an opponent who has the ball to force a mistake or win it back |
-| Regulation time | The 90 minutes plus stoppage time, before any extra time |
-| Set piece | A restart from a stopped ball, such as a corner kick or a free kick |
-| Striker | A central forward whose main job is to score |
-| Substitution | Replacing a player on the pitch with one from the bench |
-| Upset / favorite | A win by the lower-ranked team / the higher-ranked team |
-| xG (expected goals) | The probability that a shot becomes a goal, given where and how it was taken |
+```{r}
+#| label: tbl-glossary
+#| tbl-cap: "Soccer terms used in this paper."
+tibble(
+  `Term` = c("Aerial duel", "Back three / back four", "Build-up", "Counter-attack", "Counter-pressing", "Cross", "Defensive line", "Equalizer", "Extra time / penalty shootout", "Field tilt", "Final third", "Formation", "Group stage / knockout", "Long ball", "Possession", "PPDA", "Pressing / pressure", "Regulation time", "Set piece", "Striker", "Substitution", "Upset / favorite", "xG (expected goals)"),
+  `Meaning` = c("Two players competing for a ball in the air, usually by heading it", "A defense with three (or four) defenders across the back; a back three often becomes a back five when the wide players drop back", "How a team moves the ball from its own half toward the opponent's goal", "A fast attack launched right after winning the ball, before the opponent can reorganize", "Pressing immediately after losing the ball, to win it straight back", "A pass from the side of the pitch into the area in front of the goal", "The line formed by a team's defenders; a \"high\" line defends far from its own goal", "A goal that levels the score", "In a knockout match level after 90 minutes, 30 more minutes are played; if still level, players take turns shooting from 12 yards", "A team's share of all passes played in the final third; shows which team is pinning the other back", "The third of the pitch nearest the opponent's goal", "How the ten outfield players are arranged, written defenders-midfielders-forwards (e.g. 4-2-3-1)", "First round of a tournament, three matches each with draws allowed / later rounds where the loser is eliminated", "A pass of more than 30 yards, usually kicked forward in the air", "Having the ball; possession share is a team's share of all passes", "Passes allowed per defensive action; lower means more intense pressing", "Closing down an opponent who has the ball to force a mistake or win it back", "The 90 minutes plus stoppage time, before any extra time", "A restart from a stopped ball, such as a corner kick or a free kick", "A central forward whose main job is to score", "Replacing a player on the pitch with one from the bench", "A win by the lower-ranked team / the higher-ranked team", "The probability that a shot becomes a goal, given where and how it was taken")
+) %>% kable()
+```
 
-: Soccer terms used in this paper.
+```{r}
+#| label: tbl-acronyms
+#| tbl-cap: "Statistical and organizational acronyms."
+tibble(
+  `Acronym` = c("AFCON, UEFA, FIFA", "AIC", "CI, SD, OR", "CV", "edf", "GAM", "KNN, LDA, QDA, SVM", "lrr", "PC", "REML", "RPS"),
+  `Meaning` = c("Africa Cup of Nations; Union of European Football Associations; Fédération Internationale de Football Association", "Akaike information criterion (fit penalized for model size; lower is better)", "Confidence interval; standard deviation; odds ratio", "Cross-validation", "Effective degrees of freedom of a smooth term", "Generalized additive model", "$k$-nearest neighbors; linear and quadratic discriminant analysis; support vector machine", "Log rank ratio, $\\log(\\text{rank}_B) - \\log(\\text{rank}_A)$", "Principal component", "Restricted maximum likelihood", "Ranked probability score")
+) %>% kable()
+```
 
-| Acronym | Meaning |
-|:---|:---|
-| AFCON, UEFA, FIFA | Africa Cup of Nations; Union of European Football Associations; Fédération Internationale de Football Association |
-| AIC | Akaike information criterion (fit penalized for model size; lower is better) |
-| CI, SD, OR | Confidence interval; standard deviation; odds ratio |
-| CV | Cross-validation |
-| edf | Effective degrees of freedom of a smooth term |
-| GAM | Generalized additive model |
-| KNN, LDA, QDA, SVM | $k$-nearest neighbors; linear and quadratic discriminant analysis; support vector machine |
-| lrr | Log rank ratio, $\log(\text{rank}_B) - \log(\text{rank}_A)$ |
-| PC | Principal component |
-| REML | Restricted maximum likelihood |
-| RPS | Ranked probability score |
-
-: Statistical and organizational acronyms.
-
-| Feature | What it measures | How it is computed |
-|:---|:---|:---|
-| Possession share | Control of the ball | Team passes / all passes |
-| Passes per possession | Patient build-up | Team passes / number of team possessions |
-| Long-ball share | Directness | Share of passes longer than 30 units |
-| Field tilt | Territorial control | Team's share of all final-third passes ($x \ge 80$) |
-| Crossing reliance | Wide attacking | Crosses per 100 final-third passes |
-| PPDA | Pressing intensity | Opponent passes in its own 60% / our tackles, interceptions, fouls and challenges there (log scale) |
-| Pressing height | Where the team presses | Average $x$ of the team's pressure events |
-| Counter-pressing | Pressing right after losing the ball | Share of pressures within 5 seconds of losing possession |
-| Defensive line height | Height of the defensive block | Average $x$ of tackles, interceptions, clearances, blocks and recoveries |
-| High regains | Winning the ball high | Share of recoveries and interceptions in the opponent's half |
-| Counter-attack shots | Counter-attacking | Share of non-penalty shots from counter-attacks |
-| Set-piece xG share | Set-piece reliance | Share of non-penalty xG from possessions starting with a corner or attacking-half free kick |
-| Chance quality | Shot selection | Non-penalty xG per non-penalty shot |
-| Aerial duels won | Aerial strength | Aerial duels won / all aerial duels |
-
-: Tactical features used in Step 3. Each is computed over the full match, over level-score periods only, and separately while leading and trailing.
+```{r}
+#| label: tbl-features
+#| tbl-cap: "Tactical features used in Step 3. Each is computed over the full match, over level-score periods only, and separately while leading and trailing."
+tibble(
+  `Feature` = c("Possession share", "Passes per possession", "Long-ball share", "Field tilt", "Crossing reliance", "PPDA", "Pressing height", "Counter-pressing", "Defensive line height", "High regains", "Counter-attack shots", "Set-piece xG share", "Chance quality", "Aerial duels won"),
+  `What it measures` = c("Control of the ball", "Patient build-up", "Directness", "Territorial control", "Wide attacking", "Pressing intensity", "Where the team presses", "Pressing right after losing the ball", "Height of the defensive block", "Winning the ball high", "Counter-attacking", "Set-piece reliance", "Shot selection", "Aerial strength"),
+  `How it is computed` = c("Team passes / all passes", "Team passes / number of team possessions", "Share of passes longer than 30 units", "Team's share of all final-third passes ($x \\ge 80$)", "Crosses per 100 final-third passes", "Opponent passes in its own 60% / our tackles, interceptions, fouls and challenges there (log scale)", "Average $x$ of the team's pressure events", "Share of pressures within 5 seconds of losing possession", "Average $x$ of tackles, interceptions, clearances, blocks and recoveries", "Share of recoveries and interceptions in the opponent's half", "Share of non-penalty shots from counter-attacks", "Share of non-penalty xG from possessions starting with a corner or attacking-half free kick", "Non-penalty xG per non-penalty shot", "Aerial duels won / all aerial duels")
+) %>% kable()
+```
 
 ```{r}
 #| label: fig-outcomes
